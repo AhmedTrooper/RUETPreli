@@ -63,6 +63,9 @@ export function DashboardWorkspace({ view }: { view: WorkspaceView }) {
         description={current.description}
       >
         <div className="flex flex-wrap items-center gap-2">
+          {view === "all" && <Button asChild variant="outline" className="min-h-11 rounded-full px-4">
+            <a href="#ai-response-check">AI response check</a>
+          </Button>}
           <Button
             type="button"
             variant="outline"

@@ -215,6 +215,26 @@ async fn checks_the_model_with_each_providers_authenticated_listing() {
 }
 
 #[tokio::test]
+async fn dashboard_check_returns_real_provider_content_and_uses_a_bounded_prompt() {
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["max_tokens"], 128);
+            assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+            Json(completion("Live test reply from the model.", "stop"))
+        }),
+    );
+    let result = mock_provider("deepseek", "configured-model", app)
+        .await
+        .check_response()
+        .await
+        .unwrap();
+    assert_eq!(result.provider, "deepseek");
+    assert_eq!(result.model, "configured-model");
+    assert_eq!(result.text, "Live test reply from the model.");
+}
+
+#[tokio::test]
 async fn other_providers_send_the_typed_schema_on_their_native_routes() {
     let text = r#"{"minimum":72}"#;
     for (provider, path, schema_pointer, reply) in [

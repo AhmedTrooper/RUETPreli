@@ -1,10 +1,10 @@
 # Night Watch
 
-Night Watch is being built to answer one question for Byte City Bank: **given the rules in force when this payment happened, should the bank approve it, hold it for review, or decline it?** The decision engine must process each simulated night in sequence, keep balances correct when deliveries repeat or arrive late, and apply rule changes without losing earlier history.
+Night Watch answers one question for Byte City Bank: **given the rules in force when this payment happened, should the bank approve it, hold it for review, or decline it?** The engine processes each simulated night in sequence, keeps balances correct when deliveries repeat or arrive late, and applies new rules to the full history of that night.
 
-**Public API:** [ruet.ahmedtrooper.me](https://ruet.ahmedtrooper.me/health) · **[Setup, configuration and operations](docs/README.md)**
+**API:** [ruet.ahmedtrooper.me](https://ruet.ahmedtrooper.me/health) · **[Operations dashboard](https://ruet-preli.vercel.app/telemetry/dashboard)** · **[Setup and operations guide](docs/README.md)**
 
-![Night Watch request flow: health checks and the dashboard provider test go through the Rust API. The planned decision path orders events by night before applying rules and updating the ledger.](docs/night-watch-flow.png)
+![Night Watch request flow: the dashboard checks the configured model through the Rust API. Banking events are ordered by night before the engine applies rules and updates the ledger.](docs/night-watch-flow.png)
 
 [Diagram source (LaTeX/TikZ)](docs/night-watch-flow.tex)
 
@@ -13,9 +13,11 @@ Night Watch is being built to answer one question for Byte City Bank: **given th
 | Route | What it does |
 |---|---|
 | [`GET /health`](https://ruet.ahmedtrooper.me/health) | Grader health check: HTTP `200` with `{"status":"ok"}`. |
+| `POST /decide` | Accepts one event and returns its decision, ordered reasons, matched rules, actions, and applicable facts and balance. |
 | [`GET /health/live`](https://ruet.ahmedtrooper.me/health/live) · [`GET /health/ready`](https://ruet.ahmedtrooper.me/health/ready) | Process uptime and infrastructure readiness. The existing keep-alive can continue using liveness. |
-| [`GET /api/v1/ai/connection`](https://ruet.ahmedtrooper.me/api/v1/ai/connection) | Checks the server's provider credentials and configured model. Also available as **Test AI connection** in the dashboard's **AI & Auth** view. |
+| `POST /api/v1/ai/response-check` | Sends one short message to the configured model and returns its actual reply. Open [Test AI response](https://ruet-preli.vercel.app/telemetry/dashboard#ai-response-check). |
+| [`GET /api/v1/ai/connection`](https://ruet.ahmedtrooper.me/api/v1/ai/connection) | Verifies the provider's model list without generating text. |
 
-**`POST /decide` is pending.** It is the next grader endpoint: one banking event in, one synchronous decision out. The current release provides the health contract, server-side model clients, and audited connection checks.
+The Rust engine evaluates payments locally. It can use the configured model to translate unfamiliar rule wording at session start or on a rules update. See [decision handling and assumptions](docs/README.md#banking-decisions) for ordering, replay, and multi-rule behavior.
 
 For DeepSeek, set `AI_PROVIDER=deepseek`, `AI_MODEL=deepseek-flash`, and `AI_API_KEY` in the Rust API environment. The other accepted provider strings are `gemini`, `anthropic`, and `openai`. See the [operator guide](docs/README.md#ai-provider-configuration) for setup, expected responses, audit views, and a typed JSON example.

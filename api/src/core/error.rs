@@ -8,6 +8,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error("Night Watch request: {0:?}")]
+    NightWatch(crate::features::night_watch::WatchError),
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -44,6 +46,9 @@ pub enum AppError {
     #[error("The AI provider did not respond in time")]
     AiTimeout,
 
+    #[error("A response check just ran; try again in 15 seconds")]
+    AiCheckLimited,
+
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -58,6 +63,7 @@ pub struct ErrorResponse {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, error_code, user_message) = match &self {
+            AppError::NightWatch(error) => return error.into_response(),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg.clone()),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone()),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg.clone()),
@@ -73,6 +79,11 @@ impl IntoResponse for AppError {
                 self.to_string(),
             ),
             AppError::AiTimeout => (StatusCode::GATEWAY_TIMEOUT, "AI_TIMEOUT", self.to_string()),
+            AppError::AiCheckLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "AI_CHECK_LIMITED",
+                self.to_string(),
+            ),
             AppError::Database(sqlx::Error::RowNotFound) => (
                 StatusCode::NOT_FOUND,
                 "NOT_FOUND",

@@ -16,25 +16,25 @@
 \node[anchor=west,font=\sffamily\bfseries\Large] at (.5,7.1) {Night Watch};
 \node[anchor=east,font=\sffamily\small,text=muted] at (17.3,7.1) {Byte City Bank\enspace /\enspace Request flow};
 \draw[edge] (.5,6.67) -- (17.3,6.67);
-\node[label,text=teal] at (.5,6.28) {01\quad Current API};
+\node[label,text=teal] at (.5,6.28) {01\quad Operations and health};
 
 \node[card] (monitor) at (3,5.35) {\textbf{Grader and uptime monitor}\\[3pt]Public HTTPS requests};
 \node[card,fill=pale,draw=teal] (health) at (8.9,5.35) {\textbf{Health routes}\\[3pt]Grader, liveness, readiness};
 \node[card] (services) at (14.8,5.35) {\textbf{Process and services}\\[3pt]Runtime and dependency status};
-\node[card] (dashboard) at (3,3.98) {\textbf{Operations dashboard}\\[3pt]Test AI connection};
-\node[card,fill=pale,draw=teal] (probe) at (8.9,3.98) {\textbf{Rust API}\\[3pt]\texttt{/api/v1/ai/connection}};
-\node[card] (rig) at (14.8,3.98) {\textbf{Configured provider}\\[3pt]Rig checks the model list};
+\node[card] (dashboard) at (3,3.98) {\textbf{Operations dashboard}\\[3pt]Test AI response};
+\node[card,fill=pale,draw=teal] (probe) at (8.9,3.98) {\textbf{Rust API}\\[3pt]\texttt{/api/v1/ai/response-check}};
+\node[card] (rig) at (14.8,3.98) {\textbf{Configured provider}\\[3pt]Rig requests a short reply};
 \foreach \a/\b in {monitor/health,health/services,dashboard/probe,probe/rig}
   \draw[flow] (\a.east) -- (\b.west);
 \node[anchor=west,text=muted,font=\sffamily\small] at (.5,2.98)
   {HTTP exchanges are logged to PostgreSQL and can be inspected in the dashboard.};
 
 \draw[edge] (.5,2.63) -- (17.3,2.63);
-\node[label,text=blue] at (.5,2.23) {02\quad Planned decision path};
-\node[card,dashed] (event) at (3,1.19) {\textbf{One banking event}\\[3pt]\texttt{POST /decide}};
-\node[card,dashed] (order) at (8.9,1.19) {\textbf{Order each night}\\[3pt]Sequence and duplicate handling};
-\node[card,dashed] (decision) at (14.8,1.19) {\textbf{Apply rules and ledger}\\[3pt]Return one JSON decision};
-\draw[flow,dashed] (event.east) -- (order.west);
-\draw[flow,dashed] (order.east) -- (decision.west);
+\node[label,text=blue] at (.5,2.23) {02\quad Banking decisions};
+\node[card] (event) at (3,1.19) {\textbf{One banking event}\\[3pt]\texttt{POST /decide}};
+\node[card,fill=pale,draw=teal] (order) at (8.9,1.19) {\textbf{Order each night}\\[3pt]Sequence and duplicate handling};
+\node[card] (decision) at (14.8,1.19) {\textbf{Apply rules and ledger}\\[3pt]Return one JSON decision};
+\draw[flow] (event.east) -- (order.west);
+\draw[flow] (order.east) -- (decision.west);
 \end{tikzpicture}
 \end{document}

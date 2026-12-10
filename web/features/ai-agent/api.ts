@@ -1,18 +1,20 @@
 import { z } from "zod"
 import { ApiError, apiFetch } from "@/lib/error"
 
-const connectionSchema = z.object({
-  status: z.literal("connected"),
+const responseSchema = z.object({
   provider: z.enum(["deepseek", "gemini", "anthropic", "openai"]),
   model: z.string().min(1),
+  text: z.string().trim().min(1),
 })
 
-export async function checkAiConnection() {
-  const { data, error } = await apiFetch<unknown>("/api/v1/ai/connection", { cache: "no-store" })
+export type AiResponseCheck = z.infer<typeof responseSchema>
+
+export async function checkAiResponse() {
+  const { data, error } = await apiFetch<unknown>("/api/v1/ai/response-check", { method: "POST", cache: "no-store" })
   if (error) return { data: null, error }
-  const result = connectionSchema.safeParse(data)
+  const result = responseSchema.safeParse(data)
   if (!result.success) {
-    return { data: null, error: new ApiError(502, "INVALID_RESPONSE", "Unexpected provider connection response") }
+    return { data: null, error: new ApiError(502, "INVALID_RESPONSE", "The API did not return a model reply") }
   }
   return { data: result.data, error: null }
 }

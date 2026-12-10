@@ -18,6 +18,24 @@ curl -i https://ruet.ahmedtrooper.me/health/live
 curl -i https://ruet.ahmedtrooper.me/health/ready
 ```
 
+## Banking decisions
+
+Post one event object to `POST /decide`. In the external practice file, send `deliveries[i].event`; `wave`, `status` and `body` belong to the test runner. The API returns a direct JSON body. A successful non-money event returns `{"decision":"ACK","reason_codes":["NONE"],"matched_rules":[],"actions":[]}`. Money events also include `balance_after` and an explanation. Events that reach the rule engine report the built-in facts and features referenced by all enabled rules.
+
+Each `session_id` has its own ordered queue, ledger, rule set and history. Identical retries get the original response; a different payload for an already received sequence returns `409 PAYLOAD_MISMATCH`. A late delivery for a skipped slot gets `409 STALE_SEQ`. Validation errors return `400` and leave the slot free. Run **one API replica** during a night: session state is in memory and a process restart loses it. The PostgreSQL audit log records exchanges but is not used to reconstruct sessions.
+
+A successful `RULES_UPDATE` replaces the previous rules. History is kept so newly referenced features see earlier activity. For unfamiliar English conditions, the compiler can request a typed translation from the configured model. A compilation failure returns `422 COMPILATION_FAILED` and consumes the sequence: the old rules stay active on update, or the opening default applies after a failed start.
+
+**Interpretation of unspecified cases:** enabled rules run by ascending priority and then ID until a matching stop. Among multiple matches we take `DECLINE` over `HOLD` over `APPROVE`; emit distinct non-`NONE` reasons in match order, or `["NONE"]` if empty. When a gap expires, the queue skips the whole missing range before the lowest waiting sequence. These choices are covered by tests; the supplied practice night does not establish them as official tie-breaks.
+
+To replay the practice deliveries without copying the organizer's files into this repository:
+
+```bash
+NIGHT_WATCH_FIXTURE=/path/to/Night_Watch_Night_0.json CARGO_BUILD_JOBS=2 make test-rust
+```
+
+Find `/decide` in the dashboard under **Audit Logs → Other Requests**, or filter **All requests** by path.
+
 ## AI provider configuration
 
 Set these **three variables on the Rust API service** (Railway in production, the root `.env` locally). Use the API key for the selected provider. The provider is optional for startup and all health checks.
@@ -28,15 +46,16 @@ Set these **three variables on the Rust API service** (Railway in production, th
 | `AI_MODEL` | The model ID listed by that provider for your key; for example, `deepseek-flash`. |
 | `AI_API_KEY` | The provider's secret key. Store it in the API service's environment, never in Git or a `NEXT_PUBLIC_*` variable. |
 
-Open **AI & Auth → Test AI connection** at `/telemetry/dashboard/ai`, or run:
+Open [AI response check on the dashboard](https://ruet-preli.vercel.app/telemetry/dashboard#ai-response-check) and select **Test AI response**. The API sends a fixed short prompt to the configured model and returns its actual text along with `provider` and `model`. It accepts one manual probe per 15 seconds per process; the cooldown is separate from rule compilation. No provider choice or secret is entered in the browser. The same card is available in [AI & Auth](https://ruet-preli.vercel.app/telemetry/dashboard/ai#ai-response-check).
 
 ```bash
 curl -i https://ruet.ahmedtrooper.me/api/v1/ai/connection
+curl -i -X POST https://ruet.ahmedtrooper.me/api/v1/ai/response-check
 ```
 
-The API requests the provider's model list. Success is HTTP `200`, for example `{"status":"connected","provider":"deepseek","model":"deepseek-flash"}`. This checks credentials and the listed model ID without spending completion tokens. An incomplete configuration or unlisted model returns `503`; a rejected key or provider failure returns `502`; a timeout returns `504`. After changing Railway variables, verify against the running deployment. For a separately deployed dashboard, set `NEXT_PUBLIC_API_URL=https://ruet.ahmedtrooper.me` at web build time.
+The `GET` probe requests the provider's model list without spending completion tokens. Success is HTTP `200`, for example `{"status":"connected","provider":"deepseek","model":"deepseek-flash"}`. An incomplete configuration or unlisted model returns `503`; a rejected key or provider failure returns `502`; a timeout returns `504`. After changing Railway variables, verify against the running deployment. For a separately deployed dashboard, set `NEXT_PUBLIC_API_URL=https://ruet.ahmedtrooper.me` at web build time.
 
-The HTTP probe appears under **Audit Logs → AI** (`/telemetry/dashboard/audit-logs/ai`); health requests appear under **Health Checks**. The browser sends no provider credential to the probe. The existing `/api/v1/ai/generate` dashboard preview is separate from the live connection test.
+Both probes appear under [Audit Logs → AI](https://ruet-preli.vercel.app/telemetry/dashboard/audit-logs/ai); health requests appear under **Health Checks**. The browser sends no provider credential to either probe.
 
 ### Calling the provider from Rust
 

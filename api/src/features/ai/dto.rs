@@ -16,6 +16,7 @@ pub struct CompletionInput {
     pub payload: Option<Value>,
     pub response_instructions: Option<String>,
     pub temperature: Option<f64>,
+    pub max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -23,6 +24,13 @@ pub struct AiConnection {
     pub status: &'static str,
     pub provider: &'static str,
     pub model: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResponseCheck {
+    pub provider: &'static str,
+    pub model: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

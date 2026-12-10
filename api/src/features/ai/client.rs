@@ -1,4 +1,4 @@
-use super::dto::{AiConnection, CompletionInput};
+use super::dto::{AiConnection, CompletionInput, ResponseCheck};
 use crate::core::{AppError, config::AiConfig};
 use rig_core::{
     completion::{CompletionRequest, FinishReason, Reasoning},
@@ -17,6 +17,17 @@ enum Provider {
     Gemini(Gemini),
     Anthropic(Anthropic),
     OpenAi(OpenAI),
+}
+
+impl Provider {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::DeepSeek(_) => "deepseek",
+            Self::Gemini(_) => "gemini",
+            Self::Anthropic(_) => "anthropic",
+            Self::OpenAi(_) => "openai",
+        }
+    }
 }
 
 pub struct AiClient {
@@ -55,13 +66,12 @@ impl AiClient {
     }
 
     pub async fn check_connection(&self) -> Result<AiConnection, AppError> {
-        let (provider, list) = match &self.provider {
-            Provider::DeepSeek(client) => ("deepseek", provider_call(client.list_models()).await?),
-            Provider::Gemini(client) => ("gemini", provider_call(client.list_models()).await?),
-            Provider::Anthropic(client) => {
-                ("anthropic", provider_call(client.list_models()).await?)
+        let list = match &self.provider {
+            Provider::DeepSeek(client) | Provider::OpenAi(client) => {
+                provider_call(client.list_models()).await?
             }
-            Provider::OpenAi(client) => ("openai", provider_call(client.list_models()).await?),
+            Provider::Gemini(client) => provider_call(client.list_models()).await?,
+            Provider::Anthropic(client) => provider_call(client.list_models()).await?,
         };
         if !list.iter().any(|model| model.id == self.model) {
             return Err(AppError::AiUnavailable(
@@ -70,8 +80,22 @@ impl AiClient {
         }
         Ok(AiConnection {
             status: "connected",
-            provider,
+            provider: self.provider.name(),
             model: self.model.clone(),
+        })
+    }
+
+    pub async fn check_response(&self) -> Result<ResponseCheck, AppError> {
+        let input = CompletionInput {
+            prompt: "Reply with one short sentence confirming Night Watch is online.".into(),
+            max_tokens: Some(128),
+            ..Default::default()
+        };
+        let text = self.generate_text(&input).await?;
+        Ok(ResponseCheck {
+            provider: self.provider.name(),
+            model: self.model.clone(),
+            text,
         })
     }
 
@@ -111,7 +135,7 @@ impl AiClient {
                 provider_call(
                     client
                         .completion(&self.model)
-                        .call(request.max_tokens(4096)),
+                        .call(request.max_tokens(input.max_tokens.unwrap_or(4096))),
                 )
                 .await?
             }
@@ -147,8 +171,12 @@ impl AiClient {
                 "Temperature must be between 0 and 2".into(),
             ));
         }
-        let mut request =
-            CompletionRequest::new(user_message.as_str()).temperature(input.temperature);
+        if input.max_tokens == Some(0) {
+            return Err(AppError::BadRequest("max_tokens must be positive".into()));
+        }
+        let mut request = CompletionRequest::new(user_message.as_str())
+            .temperature(input.temperature)
+            .max_tokens(input.max_tokens);
         let mut instructions: Vec<String> = [
             input.system_instructions.as_deref(),
             input.response_instructions.as_deref(),
