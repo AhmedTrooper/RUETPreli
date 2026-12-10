@@ -1,9 +1,18 @@
-use crate::{
-    core::{error::AppError, state::AppState},
-    features::ai::dto::{AiGenerateRequest, AiGenerateResponse},
+use super::{
+    client::AiClient,
+    dto::{AiGenerateRequest, AiGenerateResponse},
 };
-use axum::{Json, extract::State};
+use crate::core::{AppError, AppState};
+use axum::{Json, extract::State, http::header, response::IntoResponse};
 use std::time::Instant;
+
+pub async fn connection(State(state): State<AppState>) -> impl IntoResponse {
+    let result = match AiClient::from_config(&state.config.ai) {
+        Ok(client) => client.check_connection().await,
+        Err(error) => Err(error),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], result.map(Json))
+}
 
 pub async fn generate(
     State(_state): State<AppState>,

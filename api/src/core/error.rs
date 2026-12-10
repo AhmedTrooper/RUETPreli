@@ -35,6 +35,15 @@ pub enum AppError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
+    #[error("{0}")]
+    AiUnavailable(&'static str),
+
+    #[error("{0}")]
+    AiProvider(&'static str),
+
+    #[error("The AI provider did not respond in time")]
+    AiTimeout,
+
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -53,6 +62,17 @@ impl IntoResponse for AppError {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone()),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg.clone()),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone()),
+            AppError::AiUnavailable(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "AI_UNAVAILABLE",
+                self.to_string(),
+            ),
+            AppError::AiProvider(_) => (
+                StatusCode::BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+                self.to_string(),
+            ),
+            AppError::AiTimeout => (StatusCode::GATEWAY_TIMEOUT, "AI_TIMEOUT", self.to_string()),
             AppError::Database(sqlx::Error::RowNotFound) => (
                 StatusCode::NOT_FOUND,
                 "NOT_FOUND",

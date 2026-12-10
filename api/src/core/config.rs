@@ -1,6 +1,13 @@
 use std::env;
 
 #[derive(Clone)]
+pub struct AiConfig {
+    pub provider: String,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -20,6 +27,7 @@ pub struct Config {
     pub jwt_access_expiration_minutes: u64,
     pub jwt_refresh_expiration_days: u64,
     pub audit_log_token: Option<String>,
+    pub ai: AiConfig,
 }
 
 impl Config {
@@ -72,6 +80,13 @@ impl Config {
             .and_then(|v| v.parse().ok())
             .unwrap_or(7);
         let audit_log_token = env::var("AUDIT_LOG_TOKEN").ok().filter(|v| !v.is_empty());
+        let ai = AiConfig {
+            provider: env::var("AI_PROVIDER").unwrap_or_default(),
+            model: env::var("AI_MODEL").unwrap_or_default(),
+            api_key: env::var("AI_API_KEY")
+                .ok()
+                .filter(|key| !key.trim().is_empty()),
+        };
 
         Self {
             host,
@@ -92,6 +107,7 @@ impl Config {
             jwt_access_expiration_minutes,
             jwt_refresh_expiration_days,
             audit_log_token,
+            ai,
         }
     }
 }

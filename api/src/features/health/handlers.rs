@@ -23,6 +23,10 @@ pub struct ReadinessResponse {
     pub uptime_seconds: u64,
 }
 
+pub async fn health_handler() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"status": "ok"}))
+}
+
 pub async fn liveness_handler(State(state): State<AppState>) -> impl IntoResponse {
     let uptime = state.start_time.elapsed().as_secs();
     (
@@ -100,6 +104,23 @@ pub async fn readiness_handler(State(state): State<AppState>) -> impl IntoRespon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn grader_health_returns_only_the_required_status() {
+        let response = health_handler().await.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 128)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            serde_json::json!({"status":"ok"})
+        );
+    }
 
     #[test]
     fn test_liveness_response_json() {

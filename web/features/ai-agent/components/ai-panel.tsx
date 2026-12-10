@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { AiGenerateRequestSchema } from "@/lib/schemas"
+import { checkAiConnection } from "../api"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   SparklesIcon,
@@ -28,6 +29,18 @@ export function AiPanel() {
   const [prompt, setPrompt] = useState("")
   const [model, setModel] = useState("gemini-1.5-flash")
   const [copied, setCopied] = useState(false)
+  const [checkingConnection, setCheckingConnection] = useState(false)
+  const [connectionResult, setConnectionResult] = useState("")
+
+  const testConnection = async () => {
+    setCheckingConnection(true)
+    setConnectionResult("")
+    const { data, error } = await checkAiConnection()
+    setConnectionResult(
+      error ? `Connection failed: ${error.message}` : `Connected: ${data.provider} / ${data.model}`
+    )
+    setCheckingConnection(false)
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -71,13 +84,13 @@ export function AiPanel() {
               </Badge>
             </div>
             <CardDescription className="text-xs">
-              Direct generation via Gemini & Claude backends with low-latency streaming
+              Test the configured provider or try the completion preview.
             </CardDescription>
           </div>
         </div>
 
         <Select value={model} onValueChange={(val) => val && setModel(val)}>
-          <SelectTrigger size="sm" aria-label="AI model" className="min-h-10 w-full shrink-0 text-sm font-medium @lg/card:w-44">
+          <SelectTrigger size="sm" aria-label="Preview model" className="min-h-10 w-full shrink-0 text-sm font-medium @lg/card:w-44">
             <SelectValue placeholder="Model" />
           </SelectTrigger>
           <SelectContent>
@@ -89,6 +102,16 @@ export function AiPanel() {
       </CardHeader>
 
       <CardContent className="space-y-3.5">
+        <div className="space-y-2 border-b border-border/50 pb-3">
+          <Button type="button" variant="outline" disabled={checkingConnection} onClick={testConnection}>
+            {checkingConnection ? "Checking provider…" : "Test AI connection"}
+          </Button>
+          <p role="status" className="text-xs text-muted-foreground wrap-anywhere">
+            {connectionResult || (checkingConnection
+              ? "Checking model access…"
+              : "Checks the API server’s configured model without generating a completion.")}
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted-foreground text-xs">Suggestions:</span>
           <Button
@@ -135,7 +158,7 @@ export function AiPanel() {
             className="w-full h-9 text-xs font-medium active:scale-98"
           >
             <HugeiconsIcon icon={PlayIcon} className="size-4 mr-1.5" />
-            {aiLoading ? "Executing AI Model..." : "Generate AI Completion"}
+            {aiLoading ? "Generating preview…" : "Generate completion preview"}
           </Button>
         </form>
 

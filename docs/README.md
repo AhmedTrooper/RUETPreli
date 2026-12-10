@@ -1,0 +1,307 @@
+# Night Watch: setup and operations
+
+[Project overview and architecture diagram](../README.md) · [LaTeX diagram source](night-watch-flow.tex)
+
+Run the commands below from the repository root. The production Rust API is at **https://ruet.ahmedtrooper.me**. Local development uses `http://localhost:8080` for the API and `http://localhost:3000` for the dashboard.
+
+## Health checks
+
+| Route | Purpose |
+|---|---|
+| `GET /health` | Night Watch grader probe. HTTP `200`, `application/json`, exactly `{"status":"ok"}`. |
+| `GET /health/live` | Process liveness and uptime. Use this lightweight route for the external 10-minute keep-alive. |
+| `GET /health/ready` | Reports PostgreSQL, Redis, NATS and S3 connectivity. HTTP `200` when ready, `503` when degraded. |
+
+```bash
+curl -i https://ruet.ahmedtrooper.me/health
+curl -i https://ruet.ahmedtrooper.me/health/live
+curl -i https://ruet.ahmedtrooper.me/health/ready
+```
+
+## AI provider configuration
+
+Set these **three variables on the Rust API service** (Railway in production, the root `.env` locally). Use the API key for the selected provider. The provider is optional for startup and all health checks.
+
+| Variable | Value |
+|---|---|
+| `AI_PROVIDER` | `deepseek`, `gemini`, `anthropic`, or `openai`. This selects the matching Rig provider module. |
+| `AI_MODEL` | The model ID listed by that provider for your key; for example, `deepseek-flash`. |
+| `AI_API_KEY` | The provider's secret key. Store it in the API service's environment, never in Git or a `NEXT_PUBLIC_*` variable. |
+
+Open **AI & Auth → Test AI connection** at `/telemetry/dashboard/ai`, or run:
+
+```bash
+curl -i https://ruet.ahmedtrooper.me/api/v1/ai/connection
+```
+
+The API requests the provider's model list. Success is HTTP `200`, for example `{"status":"connected","provider":"deepseek","model":"deepseek-flash"}`. This checks credentials and the listed model ID without spending completion tokens. An incomplete configuration or unlisted model returns `503`; a rejected key or provider failure returns `502`; a timeout returns `504`. After changing Railway variables, verify against the running deployment. For a separately deployed dashboard, set `NEXT_PUBLIC_API_URL=https://ruet.ahmedtrooper.me` at web build time.
+
+The HTTP probe appears under **Audit Logs → AI** (`/telemetry/dashboard/audit-logs/ai`); health requests appear under **Health Checks**. The browser sends no provider credential to the probe. The existing `/api/v1/ai/generate` dashboard preview is separate from the live connection test.
+
+### Calling the provider from Rust
+
+[`AiClient`](../api/src/features/ai/client.rs) offers `generate_text` and `generate_json::<T>` with a six-second provider deadline. Pass instructions separately from the input data. The JSON method sends the response type's schema and deserializes the answer into that type; incomplete and wrongly typed replies return an error. For example, inside an API handler with `state: AppState`:
+
+```rust
+use hackathon::features::ai::{client::AiClient, dto::CompletionInput};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+#[derive(Deserialize, JsonSchema)]
+struct Threshold { minimum: u64 }
+
+let client = AiClient::from_config(&state.config.ai)?;
+let input = CompletionInput {
+    system_instructions: Some("Read the inventory note.".into()),
+    payload: Some(serde_json::json!({"note": "Reorder at 72 units."})),
+    response_instructions: Some("Use the whole number of units for minimum.".into()),
+    ..Default::default()
+};
+let threshold: Threshold = client.generate_json(&input).await?;
+```
+
+---
+
+## System Architecture & Features
+
+### Backend Engine (`api/`)
+- **Runtime & Web Framework**: Tokio multi-threaded asynchronous runtime paired with Axum 0.8.
+- **Relational Storage**: PostgreSQL powered by SQLx connection pooling and automatic schema initialization.
+- **Cache & Event Streaming**: Redis 7 multiplexed connection manager with key-value caching and Redis Stream event workers.
+- **Distributed Pub/Sub**: NATS JetStream messaging for decoupled microservice communication.
+- **Cloud Object Storage**: AWS S3 integration with RustFS support, automated bucket provisioning, and secure presigned URL generation.
+- **Real-Time Signaling**: Full-duplex WebSocket hub for WebRTC peer signaling and live data transfer.
+- **Authentication & Security**: Production-grade JWT access token issuance (15-min exp) and bcrypt hashing.
+- **Model access**: Rig clients use the configured provider for text, typed JSON and dashboard connection checks.
+- **Dedicated Servers Subsystem**: Decoupled HTTP/WebSocket server runners and background worker daemons.
+- **Configurable CORS Layer**: Configured via environment variable (`CORS_ALLOWED_ORIGINS`) with wildcard (`*` / `any`) and comma-separated origin parsing.
+- **Production Observability**: Leveled logging with `tracing-subscriber`, request ID propagation (`x-request-id`), timeouts, and compression.
+- **API Audit Trail**: PostgreSQL records request and response payloads, status codes, and timing for review in the dashboard or export to JSONL.
+- **Global Error Handling**: Centralized `AppError` type converting subsystem failures into structured JSON responses without crashing or leaking secrets.
+- **Modular Vertical Slices**: Self-contained feature folders (`features/items/`, `features/storage/`, `features/rtc/`, `features/auth/`, `features/ai/`) scalable to 1,000+ files and 10,000 features.
+
+### Frontend Dashboard (`web/`)
+- **Modern Interface**: Next.js 16 (App Router) with React 19 and Tailwind CSS v4.
+- **Responsive Viewports**: The landing page, dashboard, and audit viewer share a fluid layout that scales from phones and tablets to desktop, 2K, 4K, and 8K. Panel forms adapt to the available card width.
+- **Dashboard Navigation**: The operations dashboard lives at `/telemetry/dashboard`. Its sidebar links to the workspace views and request types, and becomes a keyboard-accessible drawer on smaller screens.
+- **Theme & Palette Engine**: Deep Carbon with the blue Cosmic Nebula gradient by default, with saved palette and gradient selections in dark and light modes.
+- **Feature-Sliced Design (FSD)**: Domain-driven feature slices (`features/items-crud/`, `features/auth/`, `features/ai-agent/`, `features/object-storage/`, etc.) keeping `app/page.tsx` thin and decoupled.
+- **Styling & Components**: Radix UI primitives, shadcn component system (Card, Badge, Input, Textarea, Tabs, ScrollArea, Tooltip, Avatar, Dialog), and `@hugeicons/react` iconography.
+- **State Management**: Zustand store (`useAppStore`) managing live service connectivity, records, streams, demo telemetry data, and notifications.
+- **Data Validation**: Zod schemas for input validation and API contract guarantees.
+- **Motion Animations**: A staggered landing headline, drifting gradients, and workspace transitions that respect the system reduced-motion setting.
+- **Fault-Tolerant UI**: Custom `ApiError` handling and React `ErrorBoundary` preventing blank-screen crashes.
+- **Strictly Bun Runtime**: Fast dependency installation, test runner, dev server, and production builds.
+
+### Infrastructure (`docker-compose.yml`)
+- Containerized PostgreSQL 16, Redis 7, NATS with JetStream, and RustFS object storage with health checks and persistent storage volumes.
+
+---
+
+## Directory Layout
+
+```text
+├── Makefile                   # Developer and container lifecycle targets
+├── docker-compose.yml         # PostgreSQL, Redis, NATS, and RustFS definitions
+├── .env.example               # Secure environment variables configuration
+├── .gitignore                 # Root wildcard patterns for build artifacts and secrets
+├── CLAUDE.md                  # Development guidelines, pre-commit pipelines, and standards
+├── README.md                  # Project overview and rendered architecture diagram
+├── docs/                      # Operations guide and LaTeX diagram source
+├── api/                       # Axum Rust Backend (Vertical Slice Architecture)
+│   ├── Dockerfile
+│   ├── Cargo.toml
+│   └── src/
+│       ├── core/              # Config, global AppError, AppState, security, telemetry
+│       ├── infra/             # SQLx PostgreSQL, Redis, NATS, AWS S3 drivers
+│       ├── servers/           # HTTP server and background worker daemon runners
+│       ├── features/          # Self-contained feature slices (handlers, DTOs, routes)
+│       │   ├── health/
+│       │   ├── auth/
+│       │   ├── ai/
+│       │   ├── items/
+│       │   ├── cache/
+│       │   ├── streams/
+│       │   ├── nats_pubsub/
+│       │   ├── storage/
+│       │   └── rtc/
+│       ├── lib.rs             # Router assembly and middleware stack
+│       └── main.rs            # Multi-subsystem initialization and graceful shutdown
+└── web/                       # Next.js Frontend (Feature-Sliced Design)
+    ├── Dockerfile
+    ├── package.json
+    ├── app/                   # Next.js App Router (landing page and /telemetry/dashboard)
+    ├── features/              # Feature modules (UI, hooks, actions)
+    │   ├── service-status/
+    │   ├── auth/
+    │   ├── ai-agent/
+    │   ├── items-crud/
+    │   ├── cache-manager/
+    │   ├── stream-events/
+    │   ├── nats-pubsub/
+    │   ├── object-storage/
+    │   └── realtime-signaling/
+    ├── hooks/                 # Reusable hooks (useWebRTC)
+    ├── lib/                   # Schemas (Zod), Store (Zustand), ApiError
+    ├── components/            # UI components and ErrorBoundary
+    └── test/                  # Automated Bun test suites
+```
+
+---
+
+## Quickstart
+
+### Prerequisites
+- [Rust](https://www.rust-lang.org/) (latest stable)
+- [Bun](https://bun.sh/) (strictly Bun runtime)
+- [Docker](https://www.docker.com/) & Docker Compose
+- GNU Make
+
+### Setup & Run
+
+1. **Initialize Environment**:
+   ```bash
+   make setup
+   ```
+   Creates the local `.env` configuration file from `.env.example`.
+
+2. **Start Infrastructure Services**:
+   ```bash
+   make docker-up
+   ```
+   Spins up PostgreSQL, Redis, NATS, and RustFS in the background.
+
+3. **Launch Backend API**:
+   ```bash
+   make dev-api
+   ```
+   The backend starts at `http://localhost:8080`.
+
+4. **Launch Frontend Dashboard**:
+   ```bash
+   make dev-web
+   ```
+   Open [the operations dashboard](http://localhost:3000/telemetry/dashboard).
+
+## NATS on Railway
+
+To connect a Render API to one Railway NATS broker, add a Railway service using the `nats:2.11-alpine` Docker image. In Railway, set `PORT=8080` and set `NATS_AUTH_TOKEN` to a value generated with `printf 'nats_%s\n' "$(openssl rand -hex 32)"`. Set `NATS_CONFIG` to this multiline value:
+
+```conf
+listen: "0.0.0.0:4222"
+authorization {
+  token: $NATS_AUTH_TOKEN
+}
+websocket {
+  listen: "0.0.0.0:8080"
+  no_tls: true
+}
+jetstream {}
+```
+
+Set the Railway service's custom start command to:
+
+```bash
+/bin/sh -c 'printf "%s\n" "$NATS_CONFIG" > /tmp/nats.conf && exec nats-server -c /tmp/nats.conf'
+```
+
+Generate a Railway public domain targeting port `8080`. Railway terminates HTTPS and forwards the WebSocket traffic to the broker. Set the Render API's `NATS_URL` to `wss://<railway-domain>` and `NATS_AUTH_TOKEN` to the same token, then redeploy the API. `/health/ready` reports the NATS connection status.
+
+## Object Storage on Railway
+
+Docker Compose runs RustFS for S3-compatible storage because MinIO's community images are no longer published. RustFS serves the S3 API on `9000` and its console on `9001`, so the existing S3 client and `S3_*` variables keep working.
+
+To host it on Railway:
+
+1. Add a service using the `rustfs/rustfs:latest` Docker image.
+2. Mount a volume at `/data`. RustFS runs as UID `10001`; set `RAILWAY_RUN_UID=0` so it can write to the volume.
+3. Set `RUSTFS_VOLUMES=/data`, `RUSTFS_ADDRESS=0.0.0.0:9000`, and credentials from `openssl rand -hex 16`:
+   ```env
+   RUSTFS_ACCESS_KEY=<access key>
+   RUSTFS_SECRET_KEY=<secret key>
+   ```
+4. Generate a public domain targeting port `9000`. Keep `9001` private unless you need the console.
+5. Set these values on the API service:
+   ```env
+   S3_ENDPOINT=https://<rustfs-domain>
+   S3_REGION=us-east-1
+   S3_BUCKET=hackathon-bucket
+   S3_ACCESS_KEY=<access key>
+   S3_SECRET_KEY=<secret key>
+   S3_FORCE_PATH_STYLE=true
+   ```
+
+The API creates the bucket on first use, so no separate setup container is needed in the cloud. `/health/ready` reports `"s3":"connected"` when the endpoint and credentials are correct.
+
+## API Audit Logs
+
+The API creates `api_audit_logs` at startup and writes one row per HTTP exchange that reaches the API, including errors and preflight requests. Each row carries a UTC timestamp, method, path, request ID, selected headers, HTTP status, and latency. An exchange canceled before a response has no status code.
+
+- The request and response JSONB fields preserve the original body text, including JSON formatting. Non-text bytes are stored as Base64. Each body has a **64 KiB** capture limit; larger bodies are marked truncated and unread or disconnected streams are marked incomplete. Responses are captured before HTTP compression. WebSocket upgrades record the HTTP exchange.
+- Authorization and cookie headers are excluded. Sensitive query strings, login bodies, signed download responses, and audit viewer bodies are omitted.
+- Inserts run in the background without delaying responses for a database write. On graceful shutdown, the API gives the queue up to five seconds to drain. A crash, full queue, or extended database outage can leave gaps.
+
+**View logs:** Open the [request-type catalog](http://localhost:3000/telemetry/dashboard/audit-logs) or pick a type from the sidebar. Each type has a dedicated route, such as [Redis](http://localhost:3000/telemetry/dashboard/audit-logs/redis) for cache and stream requests. **Other Requests** covers endpoints outside the listed groups, and **All requests** opens the complete audit trail. The API applies the selected type to both the list and its details, including records saved before request types were added.
+
+Set `AUDIT_LOG_TOKEN` in the API environment to a value generated with `openssl rand -hex 32`, then restart the API. Enter that token in any request view. You can filter by path, method, status, request ID, or time range; sort by time or latency; and select **View details** to inspect stored headers and bodies. With the token unset, recording continues and the viewer stays locked.
+
+**Export to JSONL** from the local PostgreSQL container:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d hackathon -XAt \
+  -c 'SELECT row_to_json(log) FROM api_audit_logs AS log ORDER BY created_at, id' \
+  > ~/api-audit.jsonl
+```
+
+---
+
+## Commands Reference
+
+| Command | Description |
+| :--- | :--- |
+| `make help` | View available commands |
+| `make setup` | Initialize local `.env` configuration |
+| `make docker-up` | Start all infrastructure containers in the background |
+| `make docker-down` | Stop all running infrastructure containers |
+| `make docker-logs` | Stream logs from infrastructure containers |
+| `make docker-erase` | Remove containers, networks, volumes, and orphans (retains images) |
+| `make destroy` | Erase containers/volumes and kill processes on dev-api (8080) and dev-web (3000) |
+| `make dev-api` | Run backend API server |
+| `make dev-web` | Run frontend web application with Bun |
+| `make dev` | Start infrastructure and display dev instructions |
+| `make test-rust` | Run backend Rust test suite |
+| `make test-web` | Run frontend TypeScript test suite with Bun |
+| `make test` | Run both Rust and TypeScript tests |
+| `make fmt-rust` | Format Rust codebase (`cargo fmt`) |
+| `make check-rust` | Run sequential Rust checks (`test` -> `fmt` -> `clippy` -> `check`) |
+| `make check-web` | Run TypeScript quality pipeline (`test` -> `build` -> `lint`) |
+| `make check` | Run complete verification across backend and frontend |
+| `make build` | Compile release binaries and production web bundle |
+| `make clean` | Remove compiler and build artifacts |
+
+---
+
+## Service Endpoints & Ports
+
+| Service | Port | Local Address / Connection String |
+| :--- | :--- | :--- |
+| **API Server (Axum)** | `8080` | `http://localhost:8080` |
+| **Web Dashboard (Next.js)** | `3000` | `http://localhost:3000` |
+| **PostgreSQL Database** | `5432` | `postgres://postgres:postgres@localhost:5432/hackathon` |
+| **Redis Server** | `6379` | `redis://localhost:6379` |
+| **NATS JetStream** | `4222` | `nats://localhost:4222` (Monitor: `http://localhost:8222`) |
+| **RustFS (S3 API)** | `9000` | `http://localhost:9000` |
+| **RustFS Console** | `9001` | `http://localhost:9001` (User and password: `S3_ACCESS_KEY` / `S3_SECRET_KEY`) |
+
+---
+
+## Verification & Quality
+
+Before any changes are committed, all code must pass the verification pipelines:
+- Every feature or bug fix must include automated tests.
+- All tests must pass prior to quality checks.
+- Rust checks must pass `cargo test`, `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo check`.
+- Set `TEST_DATABASE_URL` when running `cargo test` to include the PostgreSQL audit integration test. It uses temporary tables.
+- Frontend checks must pass `bun test`, `bun run build`, and `bun run lint`.
+- BrowserOS neo can verify the layouts, keyboard navigation, and reduced-motion setting at phone, tablet, desktop, 2K, 4K, and 8K sizes.
+- See [CLAUDE.md](../CLAUDE.md) for full development policies and commit standards. On a laptop, `CARGO_BUILD_JOBS=2 make check` limits Cargo to two jobs.

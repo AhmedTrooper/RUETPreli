@@ -1,10 +1,28 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiGenerateRequest {
     pub prompt: String,
     pub model: Option<String>,
     pub temperature: Option<f32>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct CompletionInput {
+    #[serde(default)]
+    pub prompt: String,
+    pub system_instructions: Option<String>,
+    pub payload: Option<Value>,
+    pub response_instructions: Option<String>,
+    pub temperature: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AiConnection {
+    pub status: &'static str,
+    pub provider: &'static str,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
