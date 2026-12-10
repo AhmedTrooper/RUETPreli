@@ -1,4 +1,6 @@
-use super::dto::{AiConnection, CompletionInput, ResponseCheck};
+use super::dto::{
+    AiConnection, AiGenerateRequest, AiGenerateResponse, CompletionInput, ResponseCheck,
+};
 use crate::core::{AppError, config::AiConfig};
 use rig_core::{
     completion::{CompletionRequest, FinishReason, Reasoning},
@@ -8,7 +10,7 @@ use rig_core::{
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -116,14 +118,32 @@ impl AiClient {
     }
 
     pub async fn generate_text(&self, input: &CompletionInput) -> Result<String, AppError> {
-        self.complete(input, None).await
+        Ok(self.complete(input, None).await?.text)
+    }
+
+    pub async fn generate(
+        &self,
+        request: AiGenerateRequest,
+    ) -> Result<AiGenerateResponse, AppError> {
+        if request.model.as_deref().is_some_and(|id| id != self.model) {
+            return Err(AppError::BadRequest(
+                "Use the configured AI_MODEL or omit model".into(),
+            ));
+        }
+        let input = CompletionInput {
+            prompt: request.prompt,
+            temperature: Some(request.temperature.unwrap_or(0.7)),
+            max_tokens: Some(4096),
+            ..Default::default()
+        };
+        self.complete(&input, None).await
     }
 
     pub async fn generate_json<T: DeserializeOwned + JsonSchema>(
         &self,
         input: &CompletionInput,
     ) -> Result<T, AppError> {
-        let text = self.complete(input, Some(schema_for!(T))).await?;
+        let text = self.complete(input, Some(schema_for!(T))).await?.text;
         if !text.trim_start().starts_with('{') {
             return Err(AppError::AiOutput(
                 "The provider did not return a JSON object",
@@ -138,8 +158,9 @@ impl AiClient {
         &self,
         input: &CompletionInput,
         schema: Option<Schema>,
-    ) -> Result<String, AppError> {
+    ) -> Result<AiGenerateResponse, AppError> {
         let request = self.completion_request(input, schema)?;
+        let start = Instant::now();
         let reply = match &self.provider {
             Provider::DeepSeek(client) => {
                 provider_call(client.chat(&self.model).call(request)).await?
@@ -165,7 +186,12 @@ impl AiClient {
                 "The provider returned an empty or incomplete answer",
             ));
         }
-        Ok(text)
+        Ok(AiGenerateResponse {
+            text,
+            model: reply.model().unwrap_or(&self.model).to_owned(),
+            tokens_used: reply.usage.total_tokens,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+        })
     }
 
     fn completion_request(

@@ -1,7 +1,7 @@
 use super::{
     WatchError,
     facts::catalog,
-    language,
+    language::{self, SpokenOutcome},
     rules::{Condition, Decision, LiveRules, ModelCondition, Outcome, Rule, Ruleset},
 };
 use crate::{
@@ -31,7 +31,7 @@ Compare exactly: 'at least'/'N or more' = gte, 'no more than'/'N or less' = lte,
 
 Resolve each leaf using the keyword catalog. Percent of monthly outgoing amount is txn.amount_pct_of_monthly_avg; whether the payment took place in the customer's home city is txn.geo_is_home; hour on a Dhaka clock is txn.hour. Use the feature matching the stated event kinds, key, window, filter, and whether the current event counts. For an undefined fact or window use fact "unknown" with the actual operator and value. Do not invent facts or add guards: a transfer to a never-paid payee is just counterparty.is_new eq true. Rule explanations, reasons and quoted data do not introduce conditions.
 
-Decisions: APPROVE, HOLD, DECLINE. Reasons: ACCOUNT_TAKEOVER, MULE_ACTIVITY, SOCIAL_ENGINEERING_SCAM, CARD_TESTING, DORMANT_REACTIVATION, NONE. Freeze only when explicitly requested. Stop is true for 'don't check any further rules', false for 'keep checking the rest'.
+Decisions: APPROVE, HOLD, DECLINE. Sending the payment to the analysts for manual review is HOLD. Never infer a decision from a fraud reason or a quoted value. If the text does not specify an unambiguous action, return null for that rule. Reasons: ACCOUNT_TAKEOVER, MULE_ACTIVITY, SOCIAL_ENGINEERING_SCAM, CARD_TESTING, DORMANT_REACTIVATION, NONE. Freeze only on an explicit instruction to freeze a declined account. Stop is true for 'don't check any further rules', false for 'keep checking the rest'.
 
 Example payload: {{"texts":["Hold it as mule activity when both the amount is 12600 Taka or more and the memo contains any of these, ignoring case: \"বেতন\", \"Advance\". Keep checking the rest."]}}
 Example response: {{"rules":[{{"when":{{"all":[{{"fact":"event.amount","op":"gte","value":12600}},{{"fact":"event.memo","op":"contains_any","value":["বেতন","Advance"]}}]}},"decision":"HOLD","reason":"MULE_ACTIVITY","freeze":false,"stop":false}}]}}
@@ -45,7 +45,7 @@ Keyword catalog:
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Translations {
-    #[schemars(with = "Vec<ModelRule>")]
+    #[schemars(with = "Vec<Option<ModelRule>>")]
     rules: Vec<Value>,
 }
 
@@ -59,9 +59,39 @@ struct ModelRule {
     stop: bool,
 }
 
+#[derive(Clone)]
+struct Translation {
+    condition: Condition,
+    decision: Decision,
+}
+
+impl ModelRule {
+    fn validate(self, spoken: &SpokenOutcome) -> Option<Translation> {
+        let agrees = spoken
+            .decision
+            .is_none_or(|decision| decision == self.decision)
+            && self.reason == spoken.reason
+            && self.freeze == spoken.freeze
+            && self.stop == spoken.stop;
+        let decision = if agrees {
+            self.decision
+        } else {
+            tracing::warn!("Model rule outcome disagreed with the spoken outcome");
+            spoken.decision?
+        };
+        if spoken.freeze && decision != Decision::Decline {
+            return None;
+        }
+        Some(Translation {
+            condition: self.when.into_condition(0)?,
+            decision,
+        })
+    }
+}
+
 pub struct Compiler {
     client: Option<AiClient>,
-    cache: Mutex<HashMap<String, Condition>>,
+    cache: Mutex<HashMap<String, Translation>>,
 }
 impl Compiler {
     pub fn new(config: AiConfig) -> Self {
@@ -92,17 +122,17 @@ impl Compiler {
         deadline: Instant,
     ) -> Result<LiveRules, WatchError> {
         let mut enabled = Vec::new();
-        let mut conditions = HashMap::new();
+        let mut translations = HashMap::new();
         let mut pending = Vec::new();
         {
             let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             for rule in source.rules.iter().filter(|rule| rule.enabled) {
                 let outcome = language::outcome(&rule.text).ok_or(WatchError::CompilationFailed)?;
                 let text = rule.text.as_str();
-                if let Some(condition) = cache.get(text) {
-                    conditions.insert(text, condition.clone());
+                if let Some(translation) = cache.get(text) {
+                    translations.insert(text, translation.clone());
                 } else if !pending.iter().any(|(seen, _)| *seen == text) {
-                    pending.push((text, outcome.clone()));
+                    pending.push((text, outcome));
                 }
                 enabled.push((rule, outcome));
             }
@@ -110,37 +140,41 @@ impl Compiler {
         let translated = self.translate(&pending, deadline).await;
         if !translated.is_empty() {
             let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            for (text, condition) in translated {
-                let room = cache.len() < CACHE_CAPACITY;
-                let condition = if let Some(cached) = cache.get(text) {
+            for (text, translation) in translated {
+                let translation = if let Some(cached) = cache.get(text) {
                     cached.clone()
                 } else {
-                    if room {
-                        cache.insert(text.to_owned(), condition.clone());
+                    if cache.len() < CACHE_CAPACITY {
+                        cache.insert(text.to_owned(), translation.clone());
                     }
-                    condition
+                    translation
                 };
-                conditions.insert(text, condition);
+                translations.insert(text, translation);
             }
         }
-        for (text, _) in pending {
-            if let std::collections::hash_map::Entry::Vacant(slot) = conditions.entry(text) {
-                let condition = language::condition(text).ok_or(WatchError::CompilationFailed)?;
-                slot.insert(condition);
+        for (text, spoken) in pending {
+            if let std::collections::hash_map::Entry::Vacant(slot) = translations.entry(text) {
+                slot.insert(Translation {
+                    decision: spoken.decision.ok_or(WatchError::CompilationFailed)?,
+                    condition: language::condition(text).ok_or(WatchError::CompilationFailed)?,
+                });
             }
         }
         let mut rules = Vec::with_capacity(enabled.len());
-        for (rule, (outcome, freeze, stop)) in enabled {
-            let condition = conditions
+        for (rule, spoken) in enabled {
+            let translation = translations
                 .get(rule.text.as_str())
                 .ok_or(WatchError::CompilationFailed)?;
             rules.push(Rule {
                 id: rule.id.clone(),
                 priority: rule.priority,
-                condition: condition.clone(),
-                outcome,
-                freeze,
-                stop,
+                condition: translation.condition.clone(),
+                outcome: Outcome {
+                    decision: translation.decision,
+                    reason: spoken.reason.into(),
+                },
+                freeze: spoken.freeze,
+                stop: spoken.stop,
             });
         }
         Ok(LiveRules::new(source.default.clone(), rules))
@@ -148,9 +182,9 @@ impl Compiler {
 
     async fn translate<'a>(
         &self,
-        pending: &[(&'a str, (Outcome, bool, bool))],
+        pending: &[(&'a str, SpokenOutcome)],
         deadline: Instant,
-    ) -> HashMap<&'a str, Condition> {
+    ) -> HashMap<&'a str, Translation> {
         let mut translated = HashMap::new();
         let Some(client) = &self.client else {
             return translated;
@@ -189,21 +223,14 @@ impl Compiler {
                 .into_iter()
                 .zip(output.rules)
                 .filter_map(|(entry, value)| {
-                    let (text, (outcome, freeze, stop)) = entry;
-                    if let Ok(model) = serde_json::from_value::<ModelRule>(value) {
-                        if model.decision != outcome.decision
-                            || model.reason != outcome.reason
-                            || model.freeze != *freeze
-                            || model.stop != *stop
-                        {
-                            tracing::warn!("Model rule outcome disagreed with the spoken outcome");
-                        }
-                        if let Some(condition) = model.when.into_condition(0) {
-                            translated.insert(*text, condition);
-                            return None;
-                        }
+                    let (text, spoken) = entry;
+                    if let Ok(model) = serde_json::from_value::<ModelRule>(value)
+                        && let Some(translation) = model.validate(spoken)
+                    {
+                        translated.insert(*text, translation);
+                        return None;
                     }
-                    tracing::warn!("Invalid model rule condition");
+                    tracing::warn!("Invalid model rule translation");
                     Some(entry)
                 })
                 .collect();

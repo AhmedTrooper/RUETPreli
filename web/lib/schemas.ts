@@ -136,7 +136,7 @@ export const AiGenerateRequestSchema = z.object({
 export const AiGenerateResponseSchema = z.object({
   text: z.string(),
   model: z.string(),
-  tokens_used: z.number(),
+  tokens_used: z.number().int().nonnegative().nullable(),
   execution_time_ms: z.number(),
 })
 

@@ -141,6 +141,68 @@ async fn rejects_unusable_completions_and_sanitizes_provider_errors() {
 }
 
 #[tokio::test]
+async fn operator_generation_returns_the_real_reply_usage_and_elapsed_time() {
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], "configured-model");
+            assert_eq!(body["temperature"], 0.25);
+            let prompt = &body["messages"][0]["content"];
+            let mut reply = completion("Reply from the provider.", "stop");
+            if prompt == "Without usage" {
+                reply.as_object_mut().unwrap().remove("usage");
+            } else {
+                assert_eq!(prompt, "Explain the queue");
+            }
+            tokio::time::sleep(Duration::from_millis(12)).await;
+            Json(reply)
+        }),
+    );
+    let client = mock_provider("deepseek", "configured-model", app).await;
+    for (prompt, model, expected_tokens) in [
+        ("Explain the queue", None, Some(19)),
+        ("Without usage", Some("configured-model"), None),
+    ] {
+        let request =
+            serde_json::from_value(json!({"prompt":prompt,"temperature":0.25,"model":model}))
+                .unwrap();
+        let response = client.generate(request).await.unwrap();
+        assert_eq!(response.text, "Reply from the provider.");
+        assert_eq!(response.model, "deepseek-flash");
+        assert_eq!(response.tokens_used, expected_tokens);
+        assert!(response.execution_time_ms >= 12);
+    }
+}
+
+#[tokio::test]
+async fn operator_generation_rejects_bad_inputs_and_propagates_provider_failures() {
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":{"message":"upstream detail"}})),
+            )
+        }),
+    );
+    let client = mock_provider("deepseek", "configured-model", app).await;
+    for input in [
+        json!({"prompt":"   "}),
+        json!({"prompt":"hello","temperature":3}),
+        json!({"prompt":"hello","model":"other-model"}),
+    ] {
+        let err = client
+            .generate(serde_json::from_value(input).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+    let request = serde_json::from_value(json!({"prompt":"hello"})).unwrap();
+    let err = client.generate(request).await.unwrap_err();
+    assert_eq!(err.into_response().status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn provider_deadline_is_shorter_than_the_grader_timeout() {
     let client = mock_provider(
         "deepseek",

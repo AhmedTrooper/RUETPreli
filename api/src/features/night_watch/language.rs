@@ -1,4 +1,4 @@
-use super::rules::{Condition, Decision, Op, Outcome};
+use super::rules::{Condition, Decision, Op};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -18,8 +18,10 @@ static SUFFIX_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+const REASON_PHRASE: &str = r"\b(?:as (?:an? )?(?<family>account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|with no fraud reason)\b";
+static REASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(REASON_PHRASE).unwrap());
 static OUTCOME_VERB: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(approve|hold|decline)(?: it| the (?:payment|transaction|event))?[, ]+(?:for the analysts[, ]+)?(?:as (?:an? )?(?:account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|with no fraud reason)\b").unwrap()
+    Regex::new(&format!(r"\b(approve|hold|decline)(?: it| the (?:payment|transaction|event))?[, ]+(?:for the analysts[, ]+)?{REASON_PHRASE}")).unwrap()
 });
 const LIST_OPERATORS: [&str; 3] = ["contains any of these", "is none of", "is one of"];
 
@@ -42,20 +44,26 @@ fn masked(text: &str) -> (String, Vec<String>) {
     )
 }
 
-pub fn outcome(text: &str) -> Option<(Outcome, bool, bool)> {
+#[derive(Clone, Copy)]
+pub(super) struct SpokenOutcome {
+    pub decision: Option<Decision>,
+    pub reason: &'static str,
+    pub freeze: bool,
+    pub stop: bool,
+}
+
+pub(super) fn outcome(text: &str) -> Option<SpokenOutcome> {
     let (s, _) = masked(text);
-    let (_, decision) = decision_start(&s)?;
-    let reason = [
-        ("account takeover", "ACCOUNT_TAKEOVER"),
-        ("mule activity", "MULE_ACTIVITY"),
-        ("social engineering scam", "SOCIAL_ENGINEERING_SCAM"),
-        ("card testing", "CARD_TESTING"),
-        ("dormant reactivation", "DORMANT_REACTIVATION"),
-        ("no fraud reason", "NONE"),
-    ]
-    .iter()
-    .find(|(w, _)| s.contains(w))?
-    .1;
+    let clause = OUTCOME_VERB.captures(&s).or_else(|| REASON.captures(&s))?;
+    let reason = match clause.name("family").map(|word| word.as_str()) {
+        Some("account takeover") => "ACCOUNT_TAKEOVER",
+        Some("mule activity") => "MULE_ACTIVITY",
+        Some("social engineering scam") => "SOCIAL_ENGINEERING_SCAM",
+        Some("card testing") => "CARD_TESTING",
+        Some("dormant reactivation") => "DORMANT_REACTIVATION",
+        None => "NONE",
+        _ => return None,
+    };
     let stop = if s.contains("don't check any further rules")
         || s.contains("do not check any further rules")
     {
@@ -65,14 +73,12 @@ pub fn outcome(text: &str) -> Option<(Outcome, bool, bool)> {
     } else {
         return None;
     };
-    Some((
-        Outcome {
-            decision,
-            reason: reason.into(),
-        },
-        s.contains("freeze the account"),
+    Some(SpokenOutcome {
+        decision: decision_start(&s).map(|(_, decision)| decision),
+        reason,
+        freeze: s.contains("freeze the account"),
         stop,
-    ))
+    })
 }
 fn decision_start(s: &str) -> Option<(usize, Decision)> {
     if let Some(captures) = OUTCOME_VERB.captures(s) {

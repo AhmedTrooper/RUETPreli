@@ -5,7 +5,7 @@ use serde_json::Value;
 pub struct AiGenerateRequest {
     pub prompt: String,
     pub model: Option<String>,
-    pub temperature: Option<f32>,
+    pub temperature: Option<f64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub struct ResponseCheck {
 pub struct AiGenerateResponse {
     pub text: String,
     pub model: String,
-    pub tokens_used: u32,
+    pub tokens_used: Option<u64>,
     pub execution_time_ms: u64,
 }
 
@@ -60,7 +60,7 @@ mod tests {
         let resp = AiGenerateResponse {
             text: "Generated response from agent".to_string(),
             model: "gemini-1.5-flash".to_string(),
-            tokens_used: 42,
+            tokens_used: Some(42),
             execution_time_ms: 120,
         };
         let serialized = serde_json::to_string(&resp).unwrap();

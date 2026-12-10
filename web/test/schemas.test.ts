@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import {
   AiGenerateRequestSchema,
+  AiGenerateResponseSchema,
   CreateItemSchema,
   ItemSchema,
   LoginRequestSchema,
@@ -80,5 +81,13 @@ describe("Zod Schemas Validation", () => {
 
     const invalid = AiGenerateRequestSchema.safeParse({ prompt: "" })
     expect(invalid.success).toBe(false)
+  })
+
+  it("accepts both reported and unreported provider token usage", () => {
+    const reply = { text: "Provider reply", model: "configured", execution_time_ms: 14 }
+    for (const tokens_used of [19, 0, null]) {
+      expect(AiGenerateResponseSchema.safeParse({ ...reply, tokens_used }).success).toBe(true)
+    }
+    expect(AiGenerateResponseSchema.safeParse({ ...reply, tokens_used: -1 }).success).toBe(false)
   })
 })

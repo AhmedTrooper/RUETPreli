@@ -304,6 +304,95 @@ async fn model_timeout_respects_the_remaining_request_budget() {
 }
 
 #[tokio::test]
+async fn a_paraphrased_review_uses_the_model_once_and_replays_the_held_payment() {
+    let text = "If the amount is at least 70 Taka, refer it to the analysts as mule activity and don't check any further rules.";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let client = mock_model(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            count.fetch_add(1, Ordering::Relaxed);
+            let input: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(input["payload"]["texts"], json!([text]));
+            model_reply(vec![
+                json!({"when":{"fact":"event.amount","op":"gte","value":70},
+                "decision":"HOLD","reason":"MULE_ACTIVITY","freeze":false,"stop":true}),
+            ])
+        }),
+    ))
+    .await;
+    let app = router_with_compiler(Arc::new(Compiler::with_client(Some(client))));
+    for id in ["review-a", "review-b"] {
+        let mut opening = start(&[text, text]);
+        opening["session_id"] = json!(id);
+        opening["config"]["rules"]["rules"][0]["id"] = json!(id);
+        assert_eq!(deliver(&app, &opening).await.0, 200);
+        let mut payment = transfer(2, 70);
+        payment["session_id"] = json!(id);
+        let result = deliver(&app, &payment).await;
+        assert_eq!(result.0, 200);
+        assert_eq!(result.1["decision"], "HOLD");
+        assert_eq!(result.1["matched_rules"], json!([id]));
+        assert_eq!(result.1["reason_codes"], json!(["MULE_ACTIVITY"]));
+        assert_eq!(result.1["actions"], json!([]));
+        assert_eq!(result.1["balance_after"], 930);
+        assert_eq!(deliver(&app, &payment).await, result);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn an_unresolved_or_contradictory_outcome_keeps_the_previous_rules() {
+    let client = mock_model(Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            model_reply(vec![json!({"when":{"all":[]},"decision":"HOLD",
+            "reason":"ACCOUNT_FROZEN","freeze":true,"stop":true})])
+        }),
+    ))
+    .await;
+    let app = router_with_compiler(Arc::new(Compiler::with_client(Some(client))));
+    let mut opening = start(&[]);
+    opening["config"]["rules"]["default"] = json!({"decision":"DECLINE","reason":"CARD_TESTING"});
+    assert_eq!(deliver(&app, &opening).await.0, 200);
+    for (seq, text) in [
+        "If the amount is more than 10, send it for manual review as mule activity and keep checking the rest.",
+        r#"If the memo is "as mule activity", hold it and keep checking the rest."#,
+        "If the amount is more than 10, hold it as mule activity.",
+    ].into_iter().enumerate() {
+        let mut update = event(seq as u64 + 2, "RULES_UPDATE");
+        update["rules"] = rules(&[text]);
+        let failure = (422, json!({"error":"COMPILATION_FAILED"}));
+        assert_eq!(deliver(&app, &update).await, failure);
+        assert_eq!(deliver(&app, &update).await, failure);
+    }
+    let (_, reply) = deliver(&app, &transfer(5, 90)).await;
+    assert_eq!(reply["decision"], "DECLINE");
+    assert_eq!(reply["reason_codes"], json!(["CARD_TESTING"]));
+    assert_eq!(reply["balance_after"], 1000);
+}
+
+#[tokio::test]
+async fn a_fraud_family_in_an_undefined_fact_is_not_the_spoken_reason() {
+    let app = app();
+    let text = "If the account takeover risk score is missing or null, hold it as mule activity and keep checking the rest.";
+    assert_eq!(deliver(&app, &start(&[text])).await.0, 200);
+    let (_, reply) = deliver(&app, &transfer(2, 70)).await;
+    assert_eq!(reply["facts"], json!({}));
+    assert_eq!(reply["decision"], "HOLD");
+    assert_eq!(reply["reason_codes"], json!(["MULE_ACTIVITY"]));
+    let mut update = event(3, "RULES_UPDATE");
+    update["rules"] = rules(&[
+        "If the account takeover risk score is missing or null, hold it and keep checking the rest.",
+    ]);
+    assert_eq!(
+        deliver(&app, &update).await,
+        (422, json!({"error":"COMPILATION_FAILED"}))
+    );
+}
+
+#[tokio::test]
 async fn invalid_requests_leave_the_slot_free_and_duplicates_replay_the_original_body() {
     let app = app();
     assert_eq!(
