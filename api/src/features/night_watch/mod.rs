@@ -57,6 +57,7 @@ impl IntoResponse for WatchError {
 
 type Reply = Result<Value, WatchError>;
 type Sender = oneshot::Sender<Reply>;
+const APPLY_BUDGET: Duration = Duration::from_millis(7_300);
 struct Delivery {
     event: Arc<Event>,
     received: Instant,
@@ -114,7 +115,14 @@ impl Session {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Delivery>, compiler: Arc<Compiler>) {
         loop {
             while let Some(pending) = self.pending.remove(&self.next) {
-                let result = self.bank.apply(pending.event.clone(), &compiler).await;
+                let result = self
+                    .bank
+                    .apply(
+                        pending.event.clone(),
+                        &compiler,
+                        pending.received + APPLY_BUDGET,
+                    )
+                    .await;
                 self.processed
                     .insert(self.next, (pending.event, result.clone()));
                 self.next = self.next.saturating_add(1);
@@ -200,11 +208,20 @@ async fn decide(
 }
 
 pub fn router(config: AiConfig) -> Router {
+    let compiler = Arc::new(Compiler::new(config));
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let compiler = compiler.clone();
+        runtime.spawn(async move { compiler.warmup().await });
+    }
+    router_with_compiler(compiler)
+}
+
+fn router_with_compiler(compiler: Arc<Compiler>) -> Router {
     Router::new()
         .route("/decide", post(decide))
         .with_state(Arc::new(Desk {
             sessions: Mutex::new(HashMap::new()),
-            compiler: Arc::new(Compiler::new(config)),
+            compiler,
         }))
 }
 

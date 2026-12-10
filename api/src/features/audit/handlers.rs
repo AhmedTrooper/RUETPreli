@@ -18,14 +18,14 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-pub(super) async fn authorize(
+pub(crate) async fn authorize(
     State(config): State<Arc<Config>>,
     request: Request,
     next: Next,
 ) -> Response {
     let mut response = match config.audit_log_token.as_deref() {
         None => {
-            AppError::Forbidden("Audit log access is not configured".to_string()).into_response()
+            AppError::Forbidden("Operator access is not configured".to_string()).into_response()
         }
         Some(expected) if has_access_token(&request, expected) => next.run(request).await,
         Some(_) => AppError::Unauthorized("A valid audit access token is required".to_string())

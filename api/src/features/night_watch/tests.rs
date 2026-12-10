@@ -1,9 +1,12 @@
 use super::*;
+use crate::features::ai::client::AiClient;
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 fn app() -> Router {
@@ -60,6 +63,244 @@ fn transfer(seq: u64, amount: u64) -> Value {
         .unwrap()
         .extend(fields.as_object().unwrap().clone());
     e
+}
+
+struct RuleCase {
+    text: &'static str,
+    when: Value,
+    decision: &'static str,
+    facts: Value,
+}
+
+fn audit_cases() -> [RuleCase; 4] {
+    [
+        RuleCase {
+            text: "If the amount is 40 percent or more of the customer's average monthly outgoing amount, hold it as mule activity and keep checking the rest.",
+            when: json!({"fact":"txn.amount_pct_of_monthly_avg","op":"gte","value":40}),
+            decision: "HOLD",
+            facts: json!({"txn.amount_pct_of_monthly_avg":50}),
+        },
+        RuleCase {
+            text: "Hold it for the analysts as mule activity when whether the payment was made in the customer's home city is false. Keep checking the rest.",
+            when: json!({"fact":"txn.geo_is_home","op":"eq","value":false}),
+            decision: "HOLD",
+            facts: json!({"txn.geo_is_home":false}),
+        },
+        RuleCase {
+            text: r#"If the customer's age band is 26-35 and the memo contains any of these, ignoring case: "bonus", "বেতন", decline it as mule activity and don't check any further rules."#,
+            when: json!({"all":[{"fact":"event.customer.age_band","op":"eq","value":"26-35"},{"fact":"event.memo","op":"contains_any","value":["bonus","বেতন"]}]}),
+            decision: "DECLINE",
+            facts: json!({}),
+        },
+        RuleCase {
+            text: "Decline it as mule activity if the hour a clock in Dhaka showed when it happened is 23 or more. Don't check any further rules.",
+            when: json!({"fact":"txn.hour","op":"gte","value":23}),
+            decision: "DECLINE",
+            facts: json!({"txn.hour":23}),
+        },
+    ]
+}
+
+fn regression_start(session: &str, texts: &[&str]) -> Value {
+    let mut opening = start(texts);
+    opening["session_id"] = json!(session);
+    opening["config"]["accounts"][0]["balance"] = json!(30_000);
+    opening
+}
+
+fn regression_transfer(session: &str, age_band: &str) -> Value {
+    let mut payment = transfer(2, 15_000);
+    payment["session_id"] = json!(session);
+    payment["ts"] = json!("2026-08-04T23:04:00+06:00");
+    payment["received_at"] = payment["ts"].clone();
+    payment["customer"]["avg_monthly_out"] = json!(30_000);
+    payment["customer"]["age_band"] = json!(age_band);
+    payment["geo"] = json!("Dhaka");
+    payment["memo"] = json!("monthly বেতন");
+    payment
+}
+
+async fn check_audit_cases(app: &Router) {
+    for (index, case) in audit_cases().into_iter().enumerate() {
+        let session = format!("audit-{index}");
+        let opening = regression_start(&session, &[case.text]);
+        let (status, reply) = deliver(app, &opening).await;
+        assert_eq!(status, 200, "{session}: {reply}");
+        let (status, reply) = deliver(app, &regression_transfer(&session, "26-35")).await;
+        assert_eq!(status, 200);
+        assert_eq!(reply["decision"], case.decision, "{session}: {reply}");
+        assert_eq!(reply["reason_codes"], json!(["MULE_ACTIVITY"]));
+        assert_eq!(reply["matched_rules"], json!(["rule-0"]));
+        assert_eq!(reply["facts"], case.facts, "{session}: {reply}");
+    }
+
+    let age_test = &audit_cases()[2];
+    let absent = "memo-matches-but-age-does-not";
+    assert_eq!(
+        deliver(app, &regression_start(absent, &[age_test.text]))
+            .await
+            .0,
+        200
+    );
+    let (_, reply) = deliver(app, &regression_transfer(absent, "36-45")).await;
+    assert_eq!(reply["decision"], "APPROVE");
+    let missing = "age-matches-but-memo-does-not";
+    assert_eq!(
+        deliver(app, &regression_start(missing, &[age_test.text]))
+            .await
+            .0,
+        200
+    );
+    let mut payment = regression_transfer(missing, "26-35");
+    payment["memo"] = Value::Null;
+    let (_, reply) = deliver(app, &payment).await;
+    assert_eq!(reply["decision"], "APPROVE");
+}
+
+async fn mock_model(upstream: Router) -> AiClient {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    AiClient::from_config(&AiConfig {
+        provider: "deepseek".to_owned(),
+        model: "deepseek-flash".to_owned(),
+        api_key: Some(uuid::Uuid::new_v4().to_string()),
+    })
+    .unwrap()
+    .with_test_base_url(base_url)
+}
+
+fn model_reply(rules: Vec<Value>) -> Json<Value> {
+    Json(
+        json!({"id":"compiler-test", "object":"chat.completion", "created":1, "model":"deepseek-flash",
+        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":json!({"rules":rules}).to_string()}}]}),
+    )
+}
+
+fn model_rule(when: Value) -> Value {
+    json!({"when":when,"decision":"APPROVE","reason":"NONE","freeze":true,"stop":false})
+}
+
+#[tokio::test]
+async fn audit_rules_still_work_when_the_provider_is_unavailable() {
+    check_audit_cases(&app()).await;
+}
+
+#[tokio::test]
+async fn six_rule_batch_uses_the_model_before_regex_and_caches_by_rule_text() {
+    let checks = audit_cases();
+    let mut texts: Vec<_> = checks.iter().map(|check| check.text).collect();
+    texts.push("If the payment amount is at least 50000 Taka, approve it with no fraud reason and keep checking the rest.");
+    texts.push("If a secret risk score is missing or null, hold it as mule activity and keep checking the rest.");
+    let mut trees: Vec<_> = checks
+        .into_iter()
+        .map(|check| model_rule(check.when))
+        .collect();
+    trees.push(model_rule(
+        json!({"fact":"event.amount","op":"gte","value":50_000}),
+    ));
+    trees.push(model_rule(
+        json!({"fact":"event.undocumented_risk_score","op":"is_missing","value":null}),
+    ));
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let calls = call_count.clone();
+    let expected = json!(texts);
+    let client = mock_model(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(body["temperature"].as_f64(), Some(0.0));
+            assert_eq!(body["response_format"]["type"], "json_object");
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(
+                system.contains("Example payload")
+                    && system.contains("Example response")
+                    && system.contains("বেতন")
+            );
+            let input: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(input["payload"]["texts"], expected);
+            model_reply(trees)
+        }),
+    ))
+    .await;
+    let app = router_with_compiler(Arc::new(Compiler::with_client(Some(client))));
+    let mut opening = regression_start("batch", &texts);
+    opening["config"]["rules"]["rules"].as_array_mut().unwrap().push(json!({"id":"off","enabled":false,"priority":9,"text":"Do not send this disabled rule."}));
+    assert_eq!(
+        tokio::time::timeout(compiler::MODEL_BUDGET, deliver(&app, &opening))
+            .await
+            .unwrap()
+            .0,
+        200
+    );
+    check_audit_cases(&app).await;
+    let missing = "last-rule";
+    assert_eq!(
+        deliver(&app, &regression_start(missing, &texts[5..]))
+            .await
+            .0,
+        200
+    );
+    let (_, reply) = deliver(&app, &regression_transfer(missing, "26-35")).await;
+    assert_eq!(reply["decision"], "HOLD");
+    assert_eq!(reply["facts"], json!({}));
+    assert_eq!(call_count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn invalid_model_rules_are_retried_once_without_resending_valid_rules() {
+    let tests = audit_cases();
+    let texts = vec![tests[0].text, tests[1].text];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let first_tree = tests[0].when.clone();
+    let second = texts[1];
+    let client = mock_model(Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            let input: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let invalid =
+                model_rule(json!({"fact":"txn.geo_is_home","op":"gt","value":"not an integer"}));
+            if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                model_reply(vec![model_rule(first_tree), invalid])
+            } else {
+                assert_eq!(input["payload"]["texts"], json!([second]));
+                model_reply(vec![invalid])
+            }
+        }),
+    ))
+    .await;
+    let app = router_with_compiler(Arc::new(Compiler::with_client(Some(client))));
+    assert_eq!(
+        deliver(&app, &regression_start("retry", &texts)).await.0,
+        200
+    );
+    let (_, response) = deliver(&app, &regression_transfer("retry", "26-35")).await;
+    assert_eq!(response["matched_rules"], json!(["rule-0", "rule-1"]));
+    assert_eq!(
+        response["facts"],
+        json!({"txn.amount_pct_of_monthly_avg":50,"txn.geo_is_home":false})
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn model_timeout_respects_the_remaining_request_budget() {
+    let client =
+        mock_model(Router::new().route("/chat/completions", post(std::future::pending::<String>)))
+            .await;
+    let compiler = Compiler::with_client(Some(client));
+    let data = rules(&[audit_cases()[0].text]);
+    let source = serde_json::from_value(data).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let result = tokio::time::timeout(
+        Duration::from_millis(500),
+        compiler.compile(&source, deadline),
+    )
+    .await;
+    assert!(result.unwrap().is_ok());
 }
 
 #[tokio::test]

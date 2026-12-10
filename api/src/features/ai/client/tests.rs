@@ -19,20 +19,13 @@ async fn mock_provider(provider: &str, model: &str, app: Router) -> AiClient {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let key = uuid::Uuid::new_v4().to_string();
-    let mut client = AiClient::from_config(&AiConfig {
+    AiClient::from_config(&AiConfig {
         provider: provider.into(),
         model: model.into(),
         api_key: Some(key),
     })
-    .unwrap();
-    match &mut client.provider {
-        Provider::DeepSeek(c) | Provider::OpenAi(c) => {
-            *c = c.config().clone().with_base_url(url).client()
-        }
-        Provider::Gemini(c) => *c = c.config().clone().with_base_url(url).client(),
-        Provider::Anthropic(c) => *c = c.config().clone().with_base_url(url).client(),
-    }
-    client
+    .unwrap()
+    .with_test_base_url(url)
 }
 
 fn completion(content: &str, finish_reason: &str) -> Value {

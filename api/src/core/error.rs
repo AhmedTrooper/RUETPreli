@@ -43,6 +43,9 @@ pub enum AppError {
     #[error("{0}")]
     AiProvider(&'static str),
 
+    #[error("{0}")]
+    AiOutput(&'static str),
+
     #[error("The AI provider did not respond in time")]
     AiTimeout,
 
@@ -73,7 +76,7 @@ impl IntoResponse for AppError {
                 "AI_UNAVAILABLE",
                 self.to_string(),
             ),
-            AppError::AiProvider(_) => (
+            AppError::AiProvider(_) | AppError::AiOutput(_) => (
                 StatusCode::BAD_GATEWAY,
                 "AI_PROVIDER_ERROR",
                 self.to_string(),

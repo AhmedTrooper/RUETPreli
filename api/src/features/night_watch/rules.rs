@@ -1,14 +1,14 @@
 use super::{
-    WatchError,
-    event::number,
+    event::{EVENT_FIELDS, number},
     facts::{Context, is_derived},
 };
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Decision {
     Approve,
@@ -43,7 +43,7 @@ pub struct SpokenRule {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Eq,
@@ -59,6 +59,25 @@ pub enum Op {
 }
 
 impl Op {
+    fn accepts_literal(self, value: &Value) -> bool {
+        fn scalar(value: &Value) -> bool {
+            value.is_null() || value.is_boolean() || value.is_string() || number(value).is_some()
+        }
+
+        match self {
+            Self::Eq | Self::Neq => scalar(value),
+            Self::Gt | Self::Gte | Self::Lt | Self::Lte => number(value).is_some(),
+            Self::In | Self::NotIn => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(scalar)),
+            Self::ContainsAny => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+            // The rule language ignores the operand of is_missing.
+            Self::IsMissing => true,
+        }
+    }
+
     pub fn test(self, fact: &Value, value: &Value) -> bool {
         if matches!(self, Self::IsMissing) {
             return fact.is_null();
@@ -112,6 +131,59 @@ pub enum Condition {
     Not(Box<Self>),
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum ModelCondition {
+    Leaf {
+        fact: String,
+        op: Op,
+        #[schemars(schema_with = "literal_schema")]
+        value: Value,
+    },
+    All {
+        all: Vec<Self>,
+    },
+    Any {
+        any: Vec<Self>,
+    },
+    Not {
+        not: Box<Self>,
+    },
+}
+
+fn literal_schema(_: &mut SchemaGenerator) -> Schema {
+    let scalar = json!({"type":["integer","string","boolean","null"]});
+    json_schema!({"anyOf":[scalar,{"type":"array","items":scalar}]})
+}
+
+impl ModelCondition {
+    pub fn into_condition(self, depth: usize) -> Option<Condition> {
+        if depth > 5 {
+            return None;
+        }
+        let children = |nodes: Vec<Self>| {
+            nodes
+                .into_iter()
+                .map(|node| node.into_condition(depth + 1))
+                .collect::<Option<Vec<_>>>()
+        };
+        match self {
+            Self::Leaf { fact, op, value } if op.accepts_literal(&value) => {
+                let known = is_derived(&fact)
+                    || fact
+                        .strip_prefix("event.")
+                        .is_some_and(|name| EVENT_FIELDS.contains(&name));
+                let fact = if known { fact } else { "unknown".to_owned() };
+                Some(Condition::Leaf(fact, op, value))
+            }
+            Self::Leaf { .. } => None,
+            Self::All { all } => children(all).map(Condition::All),
+            Self::Any { any } => children(any).map(Condition::Any),
+            Self::Not { not } => Some(Condition::Not(Box::new(not.into_condition(depth + 1)?))),
+        }
+    }
+}
+
 impl Condition {
     fn keywords(&self, set: &mut BTreeSet<String>) {
         match self {
@@ -138,46 +210,6 @@ impl Condition {
             Self::Any(children) => children.iter().any(|c| c.matches(ctx, facts)),
             Self::Not(c) => !c.matches(ctx, facts),
         }
-    }
-
-    pub fn decode(tokens: &[String]) -> Result<Self, WatchError> {
-        fn node<'a>(
-            iter: &mut impl Iterator<Item = &'a String>,
-            depth: usize,
-        ) -> Option<Condition> {
-            if depth > 6 {
-                return None;
-            }
-            let token = iter.next()?.trim();
-            if token == "NOT" {
-                return Some(Condition::Not(Box::new(node(iter, depth + 1)?)));
-            }
-            let (name, rest) = token.split_once(' ')?;
-            if name == "ALL" || name == "ANY" {
-                let n = rest.trim().parse::<usize>().ok()?;
-                if n > 256 {
-                    return None;
-                }
-                let children = (0..n)
-                    .map(|_| node(iter, depth + 1))
-                    .collect::<Option<Vec<_>>>()?;
-                return Some(if name == "ALL" {
-                    Condition::All(children)
-                } else {
-                    Condition::Any(children)
-                });
-            }
-            let (op, rhs) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "null"));
-            let op = Op::deserialize(Value::String(op.to_owned())).ok()?;
-            let value = serde_json::from_str(rhs).ok()?;
-            Some(Condition::Leaf(name.to_owned(), op, value))
-        }
-        let mut iter = tokens.iter();
-        let expr = node(&mut iter, 0).ok_or(WatchError::CompilationFailed)?;
-        if iter.next().is_some() {
-            return Err(WatchError::CompilationFailed);
-        }
-        Ok(expr)
     }
 }
 

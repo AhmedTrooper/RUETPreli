@@ -24,7 +24,7 @@ Post one event object to `POST /decide`. In the external practice file, send `de
 
 Each `session_id` has its own ordered queue, ledger, rule set and history. Identical retries get the original response; a different payload for an already received sequence returns `409 PAYLOAD_MISMATCH`. A late delivery for a skipped slot gets `409 STALE_SEQ`. Validation errors return `400` and leave the slot free. Run **one API replica** during a night: session state is in memory and a process restart loses it. The PostgreSQL audit log records exchanges but is not used to reconstruct sessions.
 
-A successful `RULES_UPDATE` replaces the previous rules. History is kept so newly referenced features see earlier activity. For unfamiliar English conditions, the compiler can request a typed translation from the configured model. A compilation failure returns `422 COMPILATION_FAILED` and consumes the sequence: the old rules stay active on update, or the opening default applies after a failed start.
+A successful `RULES_UPDATE` replaces the previous rules. History is kept so newly referenced features see earlier activity. At session start and on update, the compiler batches uncached enabled rules for the configured model. The English instructions include a worked JSON example and require quoted Bangla and other literals to be copied exactly. Rust validates condition trees, uses the outcome words from the rule text, and caches valid model translations. After one retry for invalid model output within the 5.5-second shared budget, the local parser handles any remaining rules. A compilation failure returns `422 COMPILATION_FAILED` and consumes the sequence: the old rules stay active on update, or the opening default applies after a failed start.
 
 **Interpretation of unspecified cases:** enabled rules run by ascending priority and then ID until a matching stop. Among multiple matches we take `DECLINE` over `HOLD` over `APPROVE`; emit distinct non-`NONE` reasons in match order, or `["NONE"]` if empty. When a gap expires, the queue skips the whole missing range before the lowest waiting sequence. These choices are covered by tests; the supplied practice night does not establish them as official tie-breaks.
 
@@ -46,16 +46,17 @@ Set these **three variables on the Rust API service** (Railway in production, th
 | `AI_MODEL` | The model ID listed by that provider for your key; for example, `deepseek-flash`. |
 | `AI_API_KEY` | The provider's secret key. Store it in the API service's environment, never in Git or a `NEXT_PUBLIC_*` variable. |
 
-Open [AI response check on the dashboard](https://ruet-preli.vercel.app/telemetry/dashboard#ai-response-check) and select **Test AI response**. The API sends a fixed short prompt to the configured model and returns its actual text along with `provider` and `model`. It accepts one manual probe per 15 seconds per process; the cooldown is separate from rule compilation. No provider choice or secret is entered in the browser. The same card is available in [AI & Auth](https://ruet-preli.vercel.app/telemetry/dashboard/ai#ai-response-check).
+Open [AI response check on the dashboard](https://ruet-preli.vercel.app/telemetry/dashboard#ai-response-check), enter the **audit access token** (`AUDIT_LOG_TOKEN`), and select **Test AI response**. The API sends a fixed short prompt to the configured model and returns its actual text along with `provider` and `model`. It accepts one manual probe per 15 seconds per process; the cooldown is separate from rule compilation. The provider API key remains on the server. The same card is available in [AI & Auth](https://ruet-preli.vercel.app/telemetry/dashboard/ai#ai-response-check).
 
 ```bash
 curl -i https://ruet.ahmedtrooper.me/api/v1/ai/connection
-curl -i -X POST https://ruet.ahmedtrooper.me/api/v1/ai/response-check
+curl -i -X POST -H "Authorization: Bearer $AUDIT_LOG_TOKEN" \
+  https://ruet.ahmedtrooper.me/api/v1/ai/response-check
 ```
 
 The `GET` probe requests the provider's model list without spending completion tokens. Success is HTTP `200`, for example `{"status":"connected","provider":"deepseek","model":"deepseek-flash"}`. An incomplete configuration or unlisted model returns `503`; a rejected key or provider failure returns `502`; a timeout returns `504`. After changing Railway variables, verify against the running deployment. For a separately deployed dashboard, set `NEXT_PUBLIC_API_URL=https://ruet.ahmedtrooper.me` at web build time.
 
-Both probes appear under [Audit Logs → AI](https://ruet-preli.vercel.app/telemetry/dashboard/audit-logs/ai); health requests appear under **Health Checks**. The browser sends no provider credential to either probe.
+Both probes appear under [Audit Logs → AI](https://ruet-preli.vercel.app/telemetry/dashboard/audit-logs/ai); health requests appear under **Health Checks**. Authorization headers are excluded from audit logs. The dashboard probe and the legacy `/api/v1/ai/generate` route require the operator token; the grader routes and model list check remain public.
 
 ### Calling the provider from Rust
 

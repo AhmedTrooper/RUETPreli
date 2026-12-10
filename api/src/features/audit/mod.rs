@@ -4,6 +4,7 @@ mod request_type;
 mod store;
 
 pub use capture::log_exchange;
+pub(crate) use handlers::authorize as authorize_operator;
 pub use store::{AuditLogger, init_schema};
 
 use crate::core::{config::Config, error::AppError, state::AppState};
@@ -27,5 +28,5 @@ pub fn router(config: Arc<Config>) -> Router<AppState> {
     Router::new()
         .route(LOGS_PATH, get(handlers::list))
         .route(&format!("{LOGS_PATH}/{{id}}"), get(handlers::detail))
-        .route_layer(middleware::from_fn_with_state(config, handlers::authorize))
+        .route_layer(middleware::from_fn_with_state(config, authorize_operator))
 }

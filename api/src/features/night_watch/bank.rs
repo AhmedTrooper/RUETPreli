@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+use tokio::time::Instant;
 
 struct Hold {
     source: String,
@@ -49,9 +50,9 @@ impl Bank {
                     .is_none_or(|id| self.balances.contains_key(id))
     }
 
-    pub async fn apply(&mut self, e: Arc<Event>, compiler: &Compiler) -> Reply {
+    pub async fn apply(&mut self, e: Arc<Event>, compiler: &Compiler, deadline: Instant) -> Reply {
         let result = if let Some(source) = &e.rules {
-            match compiler.compile(source).await {
+            match compiler.compile(source, deadline).await {
                 Ok(compiled) => {
                     self.rules = compiled;
                     Ok(ack())

@@ -19,7 +19,7 @@ pub fn configure_routes(state: AppState) -> Router {
         .merge(health::router())
         .merge(audit::router(state.config.clone()))
         .merge(auth::router())
-        .merge(ai::router())
+        .merge(ai::router(state.config.clone()))
         .merge(items::router())
         .merge(cache::router())
         .merge(streams::router())

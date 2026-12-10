@@ -13,9 +13,15 @@ static PREFIX_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static SUFFIX_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(-?\d+) (?:taka |minutes? |days? |hours? |times? )?(?:ago )?(or_more|or_less)\b")
-        .unwrap()
+    Regex::new(
+        r"(-?\d+) (?:taka |percent |minutes? |days? |hours? |times? )?(?:ago )?(or_more|or_less)\b",
+    )
+    .unwrap()
 });
+static OUTCOME_VERB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(approve|hold|decline)(?: it| the (?:payment|transaction|event))?[, ]+(?:for the analysts[, ]+)?(?:as (?:an? )?(?:account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|with no fraud reason)\b").unwrap()
+});
+const LIST_OPERATORS: [&str; 3] = ["contains any of these", "is none of", "is one of"];
 
 fn masked(text: &str) -> (String, Vec<String>) {
     let mut values = Vec::new();
@@ -69,6 +75,16 @@ pub fn outcome(text: &str) -> Option<(Outcome, bool, bool)> {
     ))
 }
 fn decision_start(s: &str) -> Option<(usize, Decision)> {
+    if let Some(captures) = OUTCOME_VERB.captures(s) {
+        let verb = captures.get(1)?;
+        let decision = match verb.as_str() {
+            "approve" => Decision::Approve,
+            "hold" => Decision::Hold,
+            "decline" => Decision::Decline,
+            _ => return None,
+        };
+        return Some((verb.start(), decision));
+    }
     [
         ("approve it", Decision::Approve),
         ("hold it", Decision::Hold),
@@ -84,10 +100,20 @@ pub fn condition(text: &str) -> Option<Condition> {
     let (i, _) = decision_start(&s)?;
     let before = s[..i].trim_matches(|c: char| c.is_whitespace() || ",;:".contains(c));
     let condition = if before.is_empty() || before == "then" {
-        let (_, rest) = [" when ", " if ", " whenever "]
-            .iter()
-            .find_map(|p| s.split_once(p))?;
-        rest.split('.').next()?
+        let offset = [" when ", " if ", " whenever "]
+            .into_iter()
+            .filter_map(|word| s.find(word).map(|index| (index, word.len())))
+            .min()?;
+        let rest = &s[offset.0 + offset.1..];
+        let condition = rest.split('.').next()?;
+        [
+            " and keep checking the rest",
+            " and don't check any further rules",
+            " and do not check any further rules",
+        ]
+        .iter()
+        .find_map(|suffix| condition.strip_suffix(suffix))
+        .unwrap_or(condition)
     } else {
         before.trim_end_matches("then")
     };
@@ -124,7 +150,11 @@ fn parse_group(s: &str, quotes: &[String], depth: usize) -> Option<Condition> {
             depth + 1,
         )?)));
     }
-    let list = s.contains("one of") || s.contains("none of") || s.contains("contains any");
+    let list_start = LIST_OPERATORS
+        .iter()
+        .filter_map(|marker| s.find(marker))
+        .min();
+    let list = list_start.is_some();
     let group = |s: &str, sep: &str, any: bool| {
         let children = s
             .split(sep)
@@ -153,16 +183,41 @@ fn parse_group(s: &str, quotes: &[String], depth: usize) -> Option<Condition> {
     if !list && s.contains(';') {
         return group(s, ";", false);
     }
+    if let Some(list_start) = list_start {
+        let (body, offset, separator, any) = if let Some(rest) = s.strip_prefix("either ") {
+            (rest, "either ".len(), " or ", true)
+        } else if let Some(rest) = s.strip_prefix("both ") {
+            (rest, "both ".len(), " and ", false)
+        } else {
+            (s, 0, " and ", false)
+        };
+        for (index, _) in body.match_indices(separator) {
+            let right = &body[index + separator.len()..];
+            if index + offset < list_start
+                || LIST_OPERATORS.iter().any(|marker| right.contains(marker))
+                || !right.starts_with("quoted") && right.contains(" is ")
+            {
+                let left = parse_group(&body[..index], quotes, depth + 1)?;
+                let right = parse_group(right, quotes, depth + 1)?;
+                return Some(if any {
+                    Condition::Any(vec![left, right])
+                } else {
+                    Condition::All(vec![left, right])
+                });
+            }
+        }
+        return leaf(body, quotes);
+    }
     if let Some(rest) = s.strip_prefix("either ") {
         return group(rest, " or ", true);
     }
     if let Some(rest) = s.strip_prefix("both ") {
         return group(rest, " and ", false);
     }
-    if s.contains(" and ") && !list {
+    if s.contains(" and ") {
         return group(s, " and ", false);
     }
-    if s.contains(" or ") && !list {
+    if s.contains(" or ") {
         return group(s, " or ", true);
     }
     leaf(s, quotes)
@@ -277,6 +332,8 @@ fn keyword(s: &str) -> Option<&'static str> {
         ("hour of", "txn.hour"),
         ("is at home", "txn.geo_is_home"),
         ("at their home", "txn.geo_is_home"),
+        ("made in the customer's home city", "txn.geo_is_home"),
+        ("made outside the customer's home city", "txn.geo_is_home"),
         ("age band", "event.customer.age_band"),
         ("aged ", "event.customer.age_band"),
         ("segment", "event.customer.segment"),
@@ -495,11 +552,10 @@ fn leaf(s: &str, quotes: &[String]) -> Option<Condition> {
     if key == "event.customer.age_band" && s.contains("aged 60 or_more") {
         return make(Op::Eq, json!("60+"));
     }
-    for (marker, op) in [
-        ("contains any", Op::ContainsAny),
-        ("is none of", Op::NotIn),
-        ("is one of", Op::In),
-    ] {
+    for (marker, op) in LIST_OPERATORS
+        .into_iter()
+        .zip([Op::ContainsAny, Op::NotIn, Op::In])
+    {
         if let Some((_, values)) = s.split_once(marker) {
             if values.contains("empty list") {
                 return make(op, json!([]));
@@ -535,9 +591,10 @@ fn leaf(s: &str, quotes: &[String]) -> Option<Condition> {
         }
     }
     match key {
-        "counterparty.is_new" | "counterparty.confirmed_fraud" | "txn.geo_is_home" => {
-            make(Op::Eq, json!(!s.contains("false")))
-        }
+        "counterparty.is_new" | "counterparty.confirmed_fraud" | "txn.geo_is_home" => make(
+            Op::Eq,
+            json!(!s.contains("false") && !s.contains("outside the customer's home city")),
+        ),
         "event.type" => make(Op::Eq, json!(event_type(s)?)),
         "event.rail" => make(Op::Eq, literal(s.split("sent by ").nth(1)?, quotes)?),
         "event.customer.segment" if s.contains("elderly") => make(Op::Eq, json!("ELDERLY")),

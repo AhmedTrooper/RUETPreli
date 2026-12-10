@@ -65,6 +65,22 @@ impl AiClient {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_base_url(mut self, url: String) -> Self {
+        match &mut self.provider {
+            Provider::DeepSeek(client) | Provider::OpenAi(client) => {
+                *client = client.config().clone().with_base_url(url).client();
+            }
+            Provider::Gemini(client) => {
+                *client = client.config().clone().with_base_url(url).client()
+            }
+            Provider::Anthropic(client) => {
+                *client = client.config().clone().with_base_url(url).client()
+            }
+        }
+        self
+    }
+
     pub async fn check_connection(&self) -> Result<AiConnection, AppError> {
         let list = match &self.provider {
             Provider::DeepSeek(client) | Provider::OpenAi(client) => {
@@ -109,12 +125,12 @@ impl AiClient {
     ) -> Result<T, AppError> {
         let text = self.complete(input, Some(schema_for!(T))).await?;
         if !text.trim_start().starts_with('{') {
-            return Err(AppError::AiProvider(
+            return Err(AppError::AiOutput(
                 "The provider did not return a JSON object",
             ));
         }
         serde_json::from_str(&text).map_err(|_| {
-            AppError::AiProvider("The returned JSON does not match the requested response type")
+            AppError::AiOutput("The returned JSON does not match the requested response type")
         })
     }
 
@@ -145,7 +161,7 @@ impl AiClient {
         };
         let text = reply.text();
         if reply.finish_reason() != Some(FinishReason::Stop) || text.trim().is_empty() {
-            return Err(AppError::AiProvider(
+            return Err(AppError::AiOutput(
                 "The provider returned an empty or incomplete answer",
             ));
         }

@@ -9,8 +9,12 @@ const responseSchema = z.object({
 
 export type AiResponseCheck = z.infer<typeof responseSchema>
 
-export async function checkAiResponse() {
-  const { data, error } = await apiFetch<unknown>("/api/v1/ai/response-check", { method: "POST", cache: "no-store" })
+export async function checkAiResponse(token: string) {
+  const { data, error } = await apiFetch<unknown>("/api/v1/ai/response-check", {
+    method: "POST",
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${token}` },
+  })
   if (error) return { data: null, error }
   const result = responseSchema.safeParse(data)
   if (!result.success) {
