@@ -1,6 +1,6 @@
 use super::{
     request_type::RequestType,
-    store::{self, AuditLog, Filters, LogPage},
+    store::{self, AuditLog, Filters, LogPage, LogStats},
 };
 use crate::core::{config::Config, error::AppError, state::AppState};
 use axum::{
@@ -56,6 +56,15 @@ pub(super) async fn list(
     let Query(filters) =
         filters.map_err(|_| AppError::BadRequest("Invalid audit log filters".to_string()))?;
     Ok(Json(store::list(&state.db, filters).await?))
+}
+
+pub(super) async fn stats(
+    State(state): State<AppState>,
+    filters: Result<Query<Filters>, QueryRejection>,
+) -> Result<Json<LogStats>, AppError> {
+    let Query(filters) =
+        filters.map_err(|_| AppError::BadRequest("Invalid audit log filters".to_string()))?;
+    Ok(Json(store::stats(&state.db, filters).await?))
 }
 
 #[derive(Deserialize)]

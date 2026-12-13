@@ -5,6 +5,7 @@ import AuditCatalogPage from "../app/telemetry/dashboard/audit-logs/page"
 import { generateStaticParams as auditTypeParams } from "../app/telemetry/dashboard/audit-logs/[type]/page"
 import { SiteHeader } from "../components/site-header"
 import {
+  QUICK_ROUTES,
   REQUEST_TYPES,
   auditRequestRoute,
 } from "../features/audit-logs/request-types"
@@ -54,6 +55,8 @@ describe("Mobile Navigation Configuration & Routes", () => {
       expect(html).toContain(`href="${auditRequestRoute(type.id)}"`)
     }
     expect(html).toContain(`href="${auditRequestRoute("all")}"`)
+    expect(html).toContain(`href="${auditRequestRoute("decide")}"`)
+    expect(QUICK_ROUTES.some((route) => route.path === "/decide")).toBe(true)
     expect(auditTypeParams().map(({ type }) => type)).toEqual([
       "all",
       ...REQUEST_TYPES.map(({ id }) => id),

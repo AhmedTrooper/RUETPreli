@@ -24,6 +24,7 @@ The risk desk writes the policy; Night Watch enforces it. Each simulated night s
 | `POST /api/v1/ai/response-check` | Uses the audit access token to run a short test against the configured model. Open [Test AI response](https://ruet-preli.vercel.app/telemetry/dashboard#ai-response-check). |
 | `POST /api/v1/ai/generate` | Operator-only text generation: sends a prompt to the configured provider and returns its reply and reported usage. |
 | [`GET /api/v1/ai/connection`](https://ruet.ahmedtrooper.me/api/v1/ai/connection) | Verifies the provider's model list without generating text. |
+| `GET /api/v1/audit-logs` · `GET /api/v1/audit-logs/stats` | Operator audit trail and range statistics: total requests, `/decide` volume, HTTP status distribution, `/decide` decision/error breakdown, top routes, and latency metrics. Open [Night Watch (`/decide`) logs & stats](https://ruet-preli.vercel.app/telemetry/dashboard/audit-logs/decide). |
 
 The configured model translates new rules at session start or on a rules update. The compiler validates and caches their JSON conditions, with a local parser available on provider failure or timeout. Rust evaluates each payment and updates the ledger locally. See [decision handling and assumptions](docs/README.md#banking-decisions) for ordering, replay, and multi-rule behavior.
 

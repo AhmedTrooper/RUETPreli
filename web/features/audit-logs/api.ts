@@ -28,6 +28,34 @@ const payloadSchema = z.object({
 
 const headersSchema = z.record(z.string(), z.array(z.string()))
 
+const statusCountSchema = z.object({
+  status_code: z.number().int().nullable(),
+  count: z.number().int().nonnegative(),
+})
+
+const routeCountSchema = z.object({
+  path: z.string(),
+  count: z.number().int().nonnegative(),
+})
+
+const outcomeCountSchema = z.object({
+  outcome: z.string(),
+  count: z.number().int().nonnegative(),
+})
+
+const statsSchema = z.object({
+  total_requests: z.number().int().nonnegative(),
+  decide_requests: z.number().int().nonnegative(),
+  avg_latency_ms: z.number().int().nonnegative().nullable(),
+  p95_latency_ms: z.number().int().nonnegative().nullable(),
+  max_latency_ms: z.number().int().nonnegative().nullable(),
+  first_request_at: z.iso.datetime().nullable(),
+  last_request_at: z.iso.datetime().nullable(),
+  status_counts: z.array(statusCountSchema),
+  route_counts: z.array(routeCountSchema),
+  decide_outcomes: z.array(outcomeCountSchema),
+})
+
 const detailSchema = summarySchema.extend({
   query_string: z.string().nullable(),
   query_omitted: z.boolean(),
@@ -38,6 +66,7 @@ const detailSchema = summarySchema.extend({
 })
 
 export type AuditLogPage = z.infer<typeof pageSchema>
+export type AuditLogStats = z.infer<typeof statsSchema>
 export type AuditLogDetail = z.infer<typeof detailSchema>
 export type AuditPayload = z.infer<typeof payloadSchema>
 
@@ -96,6 +125,24 @@ export function listAuditLogs(
   return readAudit(
     query ? `${endpoint}?${query}` : endpoint,
     pageSchema,
+    token,
+    signal
+  )
+}
+
+export function getAuditStats(
+  filters: AuditFilters,
+  token: string,
+  signal?: AbortSignal
+) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (value && key !== "sort") params.set(key, value)
+  }
+  const query = params.toString()
+  return readAudit(
+    query ? `${endpoint}/stats?${query}` : `${endpoint}/stats`,
+    statsSchema,
     token,
     signal
   )

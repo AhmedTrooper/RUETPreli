@@ -34,7 +34,7 @@ To replay the practice deliveries without copying the organizer's files into thi
 NIGHT_WATCH_FIXTURE=/path/to/Night_Watch_Night_0.json CARGO_BUILD_JOBS=2 make test-rust
 ```
 
-Find `/decide` in the dashboard under **Audit Logs → Other Requests**, or filter **All requests** by path.
+Open `/decide` traffic, range totals, and status distribution charts in the dashboard under **Audit Logs → Night Watch** (`/telemetry/dashboard/audit-logs/decide`), or pick `/decide` directly from the quick-route selector in **All requests**.
 
 ## AI provider configuration
 
@@ -263,7 +263,7 @@ The API creates `api_audit_logs` at startup and writes one row per HTTP exchange
 - Authorization and cookie headers are excluded. Sensitive query strings, login bodies, signed download responses, and audit viewer bodies are omitted.
 - Inserts run in the background without delaying responses for a database write. On graceful shutdown, the API gives the queue up to five seconds to drain. A crash, full queue, or extended database outage can leave gaps.
 
-**View logs:** Open the [request-type catalog](http://localhost:3000/telemetry/dashboard/audit-logs) or pick a type from the sidebar. Each type has a dedicated route, such as [Redis](http://localhost:3000/telemetry/dashboard/audit-logs/redis) for cache and stream requests. **Other Requests** covers endpoints outside the listed groups, and **All requests** opens the complete audit trail. The API applies the selected type to both the list and its details, including records saved before request types were added.
+**View logs & range statistics:** Open the [request-type catalog](http://localhost:3000/telemetry/dashboard/audit-logs) or pick a type from the sidebar, including [Night Watch](http://localhost:3000/telemetry/dashboard/audit-logs/decide) for `/decide` traffic and [Redis](http://localhost:3000/telemetry/dashboard/audit-logs/redis) for cache and stream requests. **Other Requests** covers endpoints outside the listed groups, and **All requests** opens the complete audit trail with one-click quick-route pills (`/decide`, `/health`, `/api/v1/ai`, etc.). Each audit view queries `/api/v1/audit-logs/stats` across the active date range and filters to display total request count, `/decide` share, `2xx`/`4xx`/`5xx` rates, average/P95/max latency, an interactive HTTP status distribution graph, `/decide` decision and validation code bars, and top route volume alongside paginated request details.
 
 Set `AUDIT_LOG_TOKEN` in the API environment to a value generated with `openssl rand -hex 32`, then restart the API. Enter that token in any request view. You can filter by path, method, status, request ID, or time range; sort by time or latency; and select **View details** to inspect stored headers and bodies. With the token unset, recording continues and the viewer stays locked.
 

@@ -7,7 +7,17 @@ import {
   spyOn,
   type Mock,
 } from "bun:test"
-import { getAuditLog, listAuditLogs } from "../features/audit-logs/api"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import {
+  getAuditLog,
+  getAuditStats,
+  listAuditLogs,
+} from "../features/audit-logs/api"
+import {
+  AuditLogStatsOverview,
+  formatShare,
+} from "../features/audit-logs/components/audit-log-stats"
 
 const entry = {
   id: "743dfc61-5d07-47f7-81fc-606db3438db0",
@@ -158,5 +168,103 @@ describe("Audit log API client", () => {
     const malformed = await listAuditLogs({}, null, "local-test-token")
     expect(malformed.data).toBeNull()
     expect(malformed.error?.code).toBe("INVALID_AUDIT_RESPONSE")
+  })
+
+  it("fetches range stats and omits sort from the stats query", async () => {
+    const sampleStats = {
+      total_requests: 120,
+      decide_requests: 100,
+      avg_latency_ms: 44,
+      p95_latency_ms: 190,
+      max_latency_ms: 820,
+      first_request_at: "2026-12-10T16:00:00.000Z",
+      last_request_at: "2026-12-12T16:00:00.000Z",
+      status_counts: [
+        { status_code: 200, count: 110 },
+        { status_code: 409, count: 8 },
+        { status_code: 422, count: 2 },
+      ],
+      route_counts: [
+        { path: "/decide", count: 100 },
+        { path: "/health", count: 20 },
+      ],
+      decide_outcomes: [
+        { outcome: "ACK", count: 60 },
+        { outcome: "APPROVE", count: 25 },
+        { outcome: "HOLD", count: 7 },
+        { outcome: "STALE_SEQ", count: 8 },
+      ],
+    }
+    fetchMock.mockResolvedValueOnce(Response.json(sampleStats))
+    const { data, error } = await getAuditStats(
+      {
+        type: "decide",
+        from: "2026-12-10T16:00:00.000Z",
+        to: "2026-12-12T16:00:00.000Z",
+        sort: "slowest",
+      },
+      "local-test-token"
+    )
+    expect(error).toBeNull()
+    expect(data).toEqual(sampleStats)
+
+    const [url, options] = fetchMock.mock.calls[0]
+    const parsed = new URL(String(url))
+    expect(parsed.pathname).toBe("/api/v1/audit-logs/stats")
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({
+      type: "decide",
+      from: "2026-12-10T16:00:00.000Z",
+      to: "2026-12-12T16:00:00.000Z",
+    })
+    expect(new Headers(options?.headers).get("Authorization")).toBe(
+      "Bearer local-test-token"
+    )
+    expect(options?.cache).toBe("no-store")
+  })
+
+  it("renders range totals, percentages, status bars, and decide outcomes", () => {
+    expect(formatShare(0, 0)).toBe("0.0%")
+    expect(formatShare(1, 5000)).toBe("<0.1%")
+    expect(formatShare(4999, 5000)).toBe("99.9%")
+    expect(formatShare(100, 120)).toBe("83.3%")
+
+    const html = renderToStaticMarkup(
+      createElement(AuditLogStatsOverview, {
+        loading: false,
+        hasDateRange: true,
+        onSelectStatus: () => {},
+        onSelectPath: () => {},
+        stats: {
+          total_requests: 120,
+          decide_requests: 100,
+          avg_latency_ms: 44,
+          p95_latency_ms: 190,
+          max_latency_ms: 820,
+          first_request_at: "2026-12-10T16:00:00.000Z",
+          last_request_at: "2026-12-12T16:00:00.000Z",
+          status_counts: [
+            { status_code: 200, count: 110 },
+            { status_code: 409, count: 10 },
+          ],
+          route_counts: [
+            { path: "/decide", count: 100 },
+            { path: "/health", count: 20 },
+          ],
+          decide_outcomes: [
+            { outcome: "HOLD", count: 60 },
+            { outcome: "STALE_SEQ", count: 10 },
+          ],
+        },
+      })
+    )
+    expect(html).toContain("Total requests in range")
+    expect(html).toContain("120")
+    expect(html).toContain("83.3% of range requests")
+    expect(html).toContain("91.7%")
+    expect(html).toContain("200 OK")
+    expect(html).toContain("409 Conflict")
+    expect(html).toContain("HOLD")
+    expect(html).toContain("STALE_SEQ")
+    expect(html).toContain("/decide")
   })
 })

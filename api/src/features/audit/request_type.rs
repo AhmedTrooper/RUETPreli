@@ -5,6 +5,7 @@ use sqlx::{Postgres, QueryBuilder};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum RequestType {
+    Decide,
     Postgres,
     Redis,
     Nats,
@@ -18,6 +19,7 @@ pub(super) enum RequestType {
 }
 
 const PREFIXES: &[(RequestType, &str)] = &[
+    (RequestType::Decide, "/decide"),
     (RequestType::Postgres, "/api/v1/items"),
     (RequestType::Redis, "/api/v1/cache"),
     (RequestType::Redis, "/api/v1/streams"),

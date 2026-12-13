@@ -11,7 +11,24 @@ import {
 } from "@hugeicons/core-free-icons"
 import { AUDIT_LOGS_ROUTE } from "@/lib/navigation"
 
+export const QUICK_ROUTES = [
+  { label: "All routes", path: "" },
+  { label: "/decide", path: "/decide" },
+  { label: "/health", path: "/health" },
+  { label: "/api/v1/ai", path: "/api/v1/ai" },
+  { label: "/api/v1/items", path: "/api/v1/items" },
+  { label: "/api/v1/cache", path: "/api/v1/cache" },
+] as const
+
 export const REQUEST_TYPES = [
+  {
+    id: "decide",
+    label: "Night Watch",
+    description:
+      "Real-time rule engine decisions, holds, freezes, and session events.",
+    paths: ["/decide"],
+    icon: ShieldCheckIcon,
+  },
   {
     id: "postgres",
     label: "PostgreSQL",

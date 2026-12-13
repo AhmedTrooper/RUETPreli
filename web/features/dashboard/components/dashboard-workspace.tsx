@@ -1,10 +1,12 @@
 "use client"
 
+import Link from "next/link"
 import { motion, useReducedMotion } from "motion/react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { SparklesIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { AiPanel } from "@/features/ai-agent/components/ai-panel"
+import { auditRequestRoute } from "@/features/audit-logs/request-types"
 import { AuthPanel } from "@/features/auth/components/auth-panel"
 import { CachePanel } from "@/features/cache-manager/components/cache-panel"
 import { ItemsPanel } from "@/features/items-crud/components/items-panel"
@@ -63,9 +65,24 @@ export function DashboardWorkspace({ view }: { view: WorkspaceView }) {
         description={current.description}
       >
         <div className="flex flex-wrap items-center gap-2">
-          {view === "all" && <Button asChild variant="outline" className="min-h-11 rounded-full px-4">
-            <a href="#ai-response-check">AI response check</a>
-          </Button>}
+          {view === "all" && (
+            <>
+              <Button
+                asChild
+                variant="outline"
+                className="min-h-11 rounded-full px-4"
+              >
+                <Link href={auditRequestRoute("decide")}>/decide stats</Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                className="min-h-11 rounded-full px-4"
+              >
+                <a href="#ai-response-check">AI response check</a>
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             variant="outline"

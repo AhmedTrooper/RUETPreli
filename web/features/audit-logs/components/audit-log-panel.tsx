@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -12,13 +12,49 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { listAuditLogs, type AuditFilters, type AuditLogPage } from "../api"
-import type { AuditRequestType, AuditView } from "../request-types"
+import {
+  getAuditStats,
+  listAuditLogs,
+  type AuditFilters,
+  type AuditLogPage,
+} from "../api"
+import {
+  QUICK_ROUTES,
+  REQUEST_TYPES,
+  type AuditRequestType,
+  type AuditView,
+} from "../request-types"
 import { useAuditAccess } from "./audit-access"
 import { AuditLogDetails } from "./audit-log-details"
+import { AuditLogStatsOverview } from "./audit-log-stats"
 
-type View = { filters: AuditFilters; cursors: (string | null)[] }
-type Result = Awaited<ReturnType<typeof listAuditLogs>>
+type View = {
+  filters: AuditFilters
+  cursors: (string | null)[]
+  refreshId: number
+}
+type PageResult = Awaited<ReturnType<typeof listAuditLogs>>
+type StatsResult = Awaited<ReturnType<typeof getAuditStats>>
+
+type DraftFilters = {
+  path: string
+  request_id: string
+  method: string
+  status: string
+  from: string
+  to: string
+  sort: string
+}
+
+const emptyDraft: DraftFilters = {
+  path: "",
+  request_id: "",
+  method: "",
+  status: "",
+  from: "",
+  to: "",
+  sort: "newest",
+}
 
 const methods = [
   "GET",
@@ -31,6 +67,17 @@ const methods = [
   "CONNECT",
   "TRACE",
 ]
+
+const knownPaths = Array.from(
+  new Set([
+    "/decide",
+    "/health",
+    "/health/live",
+    "/health/ready",
+    ...REQUEST_TYPES.flatMap((item) => item.paths),
+  ])
+)
+
 const selectClass =
   "min-h-11 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-base focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none lg:text-sm"
 
@@ -96,10 +143,47 @@ function AuditLogList({
   requestType?: AuditRequestType
   onLock: () => void
 }) {
-  const [view, setView] = useState<View>({ filters: {}, cursors: [null] })
-  const [loaded, setLoaded] = useState<{ view: View; result: Result }>()
+  const [draft, setDraft] = useState<DraftFilters>(emptyDraft)
+  const [view, setView] = useState<View>({
+    filters: {},
+    cursors: [null],
+    refreshId: 0,
+  })
+  const [loaded, setLoaded] = useState<{ view: View; result: PageResult }>()
+  const [loadedStats, setLoadedStats] = useState<{
+    query: AuditFilters
+    refreshId: number
+    result: StatsResult
+  }>()
+
   const result = loaded?.view === view ? loaded.result : undefined
   const nextCursor = result?.data?.next_cursor
+
+  const statsQuery = useMemo<AuditFilters>(
+    () => ({
+      type: requestType,
+      path: view.filters.path,
+      request_id: view.filters.request_id,
+      method: view.filters.method,
+      status: view.filters.status,
+      from: view.filters.from,
+      to: view.filters.to,
+    }),
+    [
+      requestType,
+      view.filters.path,
+      view.filters.request_id,
+      view.filters.method,
+      view.filters.status,
+      view.filters.from,
+      view.filters.to,
+    ]
+  )
+
+  const statsMatch =
+    loadedStats?.query === statsQuery &&
+    loadedStats.refreshId === view.refreshId
+  const statsResult = statsMatch ? loadedStats.result : undefined
 
   useEffect(() => {
     const controller = new AbortController()
@@ -108,11 +192,25 @@ function AuditLogList({
       view.cursors.at(-1) ?? null,
       token,
       controller.signal
-    ).then((result) => {
-      if (!controller.signal.aborted) setLoaded({ view, result })
+    ).then((res) => {
+      if (!controller.signal.aborted) setLoaded({ view, result: res })
     })
     return () => controller.abort()
   }, [requestType, token, view])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getAuditStats(statsQuery, token, controller.signal).then((res) => {
+      if (!controller.signal.aborted) {
+        setLoadedStats({
+          query: statsQuery,
+          refreshId: view.refreshId,
+          result: res,
+        })
+      }
+    })
+    return () => controller.abort()
+  }, [statsQuery, token, view.refreshId])
 
   if (result?.error?.status === 401 || result?.error?.status === 403) {
     return (
@@ -130,7 +228,32 @@ function AuditLogList({
     )
   }
 
-  const refresh = () => setView((current) => ({ ...current, cursors: [null] }))
+  const refresh = () =>
+    setView((current) => ({
+      ...current,
+      cursors: [null],
+      refreshId: current.refreshId + 1,
+    }))
+
+  const updatePath = (path: string) => {
+    setDraft((current) => ({ ...current, path }))
+    setView((current) => ({
+      filters: { ...current.filters, path: path || undefined },
+      cursors: [null],
+      refreshId: current.refreshId,
+    }))
+  }
+
+  const updateStatus = (status: string) => {
+    setDraft((current) => ({ ...current, status }))
+    setView((current) => ({
+      filters: { ...current.filters, status: status || undefined },
+      cursors: [null],
+      refreshId: current.refreshId,
+    }))
+  }
+
+  const totalMatching = statsResult?.data?.total_requests
 
   return (
     <div className="space-y-5">
@@ -143,11 +266,48 @@ function AuditLogList({
         </Button>
       </div>
       <AuditFiltersForm
-        onApply={(filters) => setView({ filters, cursors: [null] })}
+        draft={draft}
+        activePath={view.filters.path ?? ""}
+        showRouteShortcuts={requestType === undefined}
+        onDraftChange={setDraft}
+        onSelectQuickRoute={updatePath}
+        onApply={(filters) =>
+          setView((current) => ({
+            filters,
+            cursors: [null],
+            refreshId: current.refreshId,
+          }))
+        }
+        onClear={() => {
+          setDraft(emptyDraft)
+          setView((current) => ({
+            filters: {},
+            cursors: [null],
+            refreshId: current.refreshId,
+          }))
+        }}
+      />
+      <AuditLogStatsOverview
+        stats={statsResult?.data ?? loadedStats?.result.data ?? undefined}
+        error={statsResult?.error?.message}
+        loading={!statsResult}
+        activeStatus={view.filters.status}
+        activePath={view.filters.path}
+        hasDateRange={Boolean(view.filters.from || view.filters.to)}
+        requestType={requestType}
+        onSelectStatus={updateStatus}
+        onSelectPath={updatePath}
       />
       <Card>
         <CardHeader>
-          <CardTitle>Recorded requests</CardTitle>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <CardTitle>Recorded requests</CardTitle>
+            {totalMatching !== undefined && (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {totalMatching.toLocaleString()} total in range
+              </span>
+            )}
+          </div>
           <CardDescription>Timestamps are shown in UTC.</CardDescription>
         </CardHeader>
         <CardContent aria-busy={!result} className="space-y-3">
@@ -214,18 +374,28 @@ function AuditLogList({
 }
 
 function AuditFiltersForm({
+  draft,
+  activePath,
+  showRouteShortcuts,
+  onDraftChange,
+  onSelectQuickRoute,
   onApply,
+  onClear,
 }: {
+  draft: DraftFilters
+  activePath: string
+  showRouteShortcuts: boolean
+  onDraftChange: (next: DraftFilters) => void
+  onSelectQuickRoute: (path: string) => void
   onApply: (filters: AuditFilters) => void
+  onClear: () => void
 }) {
   const [error, setError] = useState("")
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    const field = (name: string) => String(fields.get(name) ?? "").trim()
-    const from = field("from") ? new Date(field("from")) : null
-    const to = field("to") ? new Date(field("to")) : null
+    const from = draft.from.trim() ? new Date(draft.from.trim()) : null
+    const to = draft.to.trim() ? new Date(draft.to.trim()) : null
 
     if (
       (from && Number.isNaN(from.getTime())) ||
@@ -240,11 +410,11 @@ function AuditFiltersForm({
     }
     setError("")
     onApply({
-      path: field("path"),
-      request_id: field("request_id"),
-      method: field("method"),
-      status: field("status"),
-      sort: field("sort"),
+      path: draft.path.trim() || undefined,
+      request_id: draft.request_id.trim() || undefined,
+      method: draft.method.trim() || undefined,
+      status: draft.status.trim() || undefined,
+      sort: draft.sort.trim() || undefined,
       from: from?.toISOString(),
       to: to?.toISOString(),
     })
@@ -255,20 +425,62 @@ function AuditFiltersForm({
       <CardHeader>
         <CardTitle>Filter and sort</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
+        {showRouteShortcuts && (
+          <div
+            role="group"
+            aria-label="Quick route selector"
+            className="flex flex-wrap items-center gap-2"
+          >
+            <span className="text-xs font-medium text-muted-foreground">
+              Quick route:
+            </span>
+            {QUICK_ROUTES.map((route) => {
+              const selected = activePath === route.path
+              return (
+                <Button
+                  key={route.label}
+                  type="button"
+                  size="xs"
+                  variant={selected ? "default" : "outline"}
+                  aria-pressed={selected}
+                  className="rounded-full font-mono"
+                  onClick={() => onSelectQuickRoute(route.path)}
+                >
+                  {route.label}
+                </Button>
+              )
+            })}
+          </div>
+        )}
         <form
           method="post"
           onSubmit={apply}
-          onReset={() => {
+          onReset={(event) => {
+            event.preventDefault()
             setError("")
-            onApply({})
+            onClear()
           }}
           className="space-y-3"
         >
           <div className="grid gap-3 @min-[30rem]/dashboard:grid-cols-2 @min-[58rem]/dashboard:grid-cols-4 @min-[93rem]/dashboard:grid-cols-7 [&_input]:min-h-11">
             <label className="min-w-0 space-y-1 font-medium">
-              <span>Path contains</span>
-              <Input name="path" placeholder="/api/evaluate" maxLength={4096} />
+              <span>Route / path</span>
+              <Input
+                name="path"
+                list="audit-route-paths"
+                placeholder="/decide"
+                maxLength={4096}
+                value={draft.path}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, path: event.target.value })
+                }
+              />
+              <datalist id="audit-route-paths">
+                {knownPaths.map((path) => (
+                  <option key={path} value={path} />
+                ))}
+              </datalist>
             </label>
             <label className="min-w-0 space-y-1 font-medium">
               <span>Request ID</span>
@@ -276,6 +488,10 @@ function AuditFiltersForm({
                 name="request_id"
                 placeholder="x-request-id"
                 maxLength={256}
+                value={draft.request_id}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, request_id: event.target.value })
+                }
               />
             </label>
             <label className="min-w-0 space-y-1 font-medium">
@@ -284,6 +500,10 @@ function AuditFiltersForm({
                 name="method"
                 list="audit-http-methods"
                 placeholder="Any method"
+                value={draft.method}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, method: event.target.value })
+                }
               />
               <datalist id="audit-http-methods">
                 {methods.map((method) => (
@@ -299,19 +519,46 @@ function AuditFiltersForm({
                 placeholder="Any status"
                 min={100}
                 max={999}
+                value={draft.status}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, status: event.target.value })
+                }
               />
             </label>
             <label className="min-w-0 space-y-1 font-medium">
               <span>From (local time)</span>
-              <Input name="from" type="datetime-local" step={1} />
+              <Input
+                name="from"
+                type="datetime-local"
+                step={1}
+                value={draft.from}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, from: event.target.value })
+                }
+              />
             </label>
             <label className="min-w-0 space-y-1 font-medium">
               <span>To (local time)</span>
-              <Input name="to" type="datetime-local" step={1} />
+              <Input
+                name="to"
+                type="datetime-local"
+                step={1}
+                value={draft.to}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, to: event.target.value })
+                }
+              />
             </label>
             <label className="min-w-0 space-y-1 font-medium">
               <span>Sort by</span>
-              <select name="sort" defaultValue="newest" className={selectClass}>
+              <select
+                name="sort"
+                value={draft.sort}
+                onChange={(event) =>
+                  onDraftChange({ ...draft, sort: event.target.value })
+                }
+                className={selectClass}
+              >
                 <option value="newest">Newest first</option>
                 <option value="oldest">Oldest first</option>
                 <option value="slowest">Slowest first</option>

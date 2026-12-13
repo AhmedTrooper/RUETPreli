@@ -27,6 +27,7 @@ pub fn validate_token(config: &Config) -> Result<(), AppError> {
 pub fn router(config: Arc<Config>) -> Router<AppState> {
     Router::new()
         .route(LOGS_PATH, get(handlers::list))
+        .route(&format!("{LOGS_PATH}/stats"), get(handlers::stats))
         .route(&format!("{LOGS_PATH}/{{id}}"), get(handlers::detail))
         .route_layer(middleware::from_fn_with_state(config, authorize_operator))
 }

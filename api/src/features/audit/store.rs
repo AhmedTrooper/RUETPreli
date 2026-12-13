@@ -86,6 +86,7 @@ pub async fn init_schema(db: &PgPool) -> Result<(), AppError> {
         CREATE INDEX IF NOT EXISTS api_audit_logs_time_idx ON api_audit_logs (created_at, id);
         CREATE INDEX IF NOT EXISTS api_audit_logs_latency_idx ON api_audit_logs (latency_ms, created_at, id);
         CREATE INDEX IF NOT EXISTS api_audit_logs_request_id_idx ON api_audit_logs (request_id);
+        CREATE INDEX IF NOT EXISTS api_audit_logs_path_time_idx ON api_audit_logs (path, created_at);
         "#,
     )
     .execute(db)
@@ -207,6 +208,33 @@ impl Filters {
         }
         Ok(())
     }
+
+    fn apply_where(&self, query: &mut QueryBuilder<Postgres>) {
+        if let Some(request_type) = self.request_type {
+            request_type.apply(query);
+        }
+        if let Some(method) = &self.method {
+            query.push(" AND method = ").push_bind(method);
+        }
+        if let Some(path) = &self.path {
+            query
+                .push(" AND strpos(path, ")
+                .push_bind(path)
+                .push(") > 0");
+        }
+        if let Some(request_id) = &self.request_id {
+            query.push(" AND request_id = ").push_bind(request_id);
+        }
+        if let Some(status) = self.status {
+            query.push(" AND status_code = ").push_bind(status);
+        }
+        if let Some(from) = self.from {
+            query.push(" AND created_at >= ").push_bind(from);
+        }
+        if let Some(to) = self.to {
+            query.push(" AND created_at <= ").push_bind(to);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,36 +268,45 @@ pub(super) struct LogPage {
     next_cursor: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct StatusCount {
+    pub status_code: Option<i16>,
+    pub count: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct RouteCount {
+    pub path: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct OutcomeCount {
+    pub outcome: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, PartialEq, Eq)]
+pub(super) struct LogStats {
+    pub total_requests: i64,
+    pub decide_requests: i64,
+    pub avg_latency_ms: Option<i64>,
+    pub p95_latency_ms: Option<i64>,
+    pub max_latency_ms: Option<i64>,
+    pub first_request_at: Option<DateTime<Utc>>,
+    pub last_request_at: Option<DateTime<Utc>>,
+    pub status_counts: Json<Vec<StatusCount>>,
+    pub route_counts: Json<Vec<RouteCount>>,
+    pub decide_outcomes: Json<Vec<OutcomeCount>>,
+}
+
 pub(super) async fn list(db: &PgPool, filters: Filters) -> Result<LogPage, AppError> {
     filters.validate()?;
     let mut query = QueryBuilder::<Postgres>::new("SELECT ");
     query
         .push(SUMMARY_COLUMNS)
         .push(" FROM api_audit_logs WHERE TRUE");
-    if let Some(request_type) = filters.request_type {
-        request_type.apply(&mut query);
-    }
-    if let Some(method) = &filters.method {
-        query.push(" AND method = ").push_bind(method);
-    }
-    if let Some(path) = &filters.path {
-        query
-            .push(" AND strpos(path, ")
-            .push_bind(path)
-            .push(") > 0");
-    }
-    if let Some(request_id) = &filters.request_id {
-        query.push(" AND request_id = ").push_bind(request_id);
-    }
-    if let Some(status) = filters.status {
-        query.push(" AND status_code = ").push_bind(status);
-    }
-    if let Some(from) = filters.from {
-        query.push(" AND created_at >= ").push_bind(from);
-    }
-    if let Some(to) = filters.to {
-        query.push(" AND created_at <= ").push_bind(to);
-    }
+    filters.apply_where(&mut query);
 
     let sort = filters.sort;
     if let Some(cursor) = &filters.cursor {
@@ -327,6 +364,75 @@ pub(super) async fn list(db: &PgPool, filters: Filters) -> Result<LogPage, AppEr
         entries,
         next_cursor,
     })
+}
+
+pub(super) async fn stats(db: &PgPool, filters: Filters) -> Result<LogStats, AppError> {
+    filters.validate()?;
+    let mut query = QueryBuilder::<Postgres>::new(
+        r#"
+        WITH filtered AS (
+            SELECT
+                status_code,
+                path,
+                latency_ms,
+                created_at,
+                CASE
+                    WHEN path = '/decide' OR starts_with(path, '/decide/') THEN
+                        COALESCE(
+                            substring(response_payload->>'body' FROM '"decision"\s*:\s*"(APPROVE|HOLD|DECLINE|ACK)"'),
+                            substring(response_payload->>'body' FROM '"error"\s*:\s*"([A-Z_]+)"')
+                        )
+                END AS decide_outcome
+            FROM api_audit_logs
+            WHERE TRUE
+        "#,
+    );
+    filters.apply_where(&mut query);
+    query.push(
+        r#"
+        ),
+        statuses AS (
+            SELECT status_code, COUNT(*)::BIGINT AS count
+            FROM filtered
+            GROUP BY status_code
+        ),
+        routes AS (
+            SELECT path, COUNT(*)::BIGINT AS count
+            FROM filtered
+            GROUP BY path
+            ORDER BY count DESC, path ASC
+            LIMIT 8
+        ),
+        outcomes AS (
+            SELECT decide_outcome AS outcome, COUNT(*)::BIGINT AS count
+            FROM filtered
+            WHERE decide_outcome IS NOT NULL
+            GROUP BY decide_outcome
+        )
+        SELECT
+            COUNT(*)::BIGINT AS total_requests,
+            COUNT(*) FILTER (WHERE path = '/decide' OR starts_with(path, '/decide/'))::BIGINT AS decide_requests,
+            ROUND(AVG(latency_ms))::BIGINT AS avg_latency_ms,
+            ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)::NUMERIC)::BIGINT AS p95_latency_ms,
+            MAX(latency_ms) AS max_latency_ms,
+            MIN(created_at) AS first_request_at,
+            MAX(created_at) AS last_request_at,
+            COALESCE(
+                (SELECT jsonb_agg(jsonb_build_object('status_code', status_code, 'count', count) ORDER BY count DESC, status_code ASC NULLS LAST) FROM statuses),
+                '[]'::jsonb
+            ) AS status_counts,
+            COALESCE(
+                (SELECT jsonb_agg(jsonb_build_object('path', path, 'count', count) ORDER BY count DESC, path ASC) FROM routes),
+                '[]'::jsonb
+            ) AS route_counts,
+            COALESCE(
+                (SELECT jsonb_agg(jsonb_build_object('outcome', outcome, 'count', count) ORDER BY count DESC, outcome ASC) FROM outcomes),
+                '[]'::jsonb
+            ) AS decide_outcomes
+        FROM filtered
+        "#,
+    );
+    Ok(query.build_query_as().fetch_one(db).await?)
 }
 
 pub(super) async fn detail(
@@ -503,8 +609,138 @@ mod tests {
         let uri = "/api/v1/audit-logs?type=redis".parse().unwrap();
         let Query(filters) = Query::<Filters>::try_from_uri(&uri).unwrap();
         assert_eq!(filters.request_type, Some(RequestType::Redis));
+        let decide_uri = "/api/v1/audit-logs?type=decide".parse().unwrap();
+        let Query(decide_filters) = Query::<Filters>::try_from_uri(&decide_uri).unwrap();
+        assert_eq!(decide_filters.request_type, Some(RequestType::Decide));
         let uri = "/api/v1/audit-logs?type=missing".parse().unwrap();
         assert!(Query::<Filters>::try_from_uri(&uri).is_err());
+    }
+
+    #[tokio::test]
+    async fn postgres_aggregates_range_stats_statuses_routes_and_decide_outcomes() {
+        let Some(db) = test_db().await else { return };
+        let empty = stats(&db, Filters::default()).await.unwrap();
+        assert_eq!(empty.total_requests, 0);
+        assert_eq!(empty.decide_requests, 0);
+        assert_eq!(empty.avg_latency_ms, None);
+        assert!(empty.status_counts.0.is_empty());
+        assert!(empty.route_counts.0.is_empty());
+        assert!(empty.decide_outcomes.0.is_empty());
+
+        let (logger, writer) = AuditLogger::spawn(db.clone());
+        let router = Router::new()
+            .route(
+                "/decide",
+                post(|body: String| async move {
+                    match body.as_str() {
+                        "hold" => (
+                            StatusCode::OK,
+                            r#"{"decision":"HOLD","reason_codes":["MULE_ACTIVITY"]}"#,
+                        ),
+                        "stale" => (StatusCode::CONFLICT, r#"{"error":"STALE_SEQ"}"#),
+                        _ => (
+                            StatusCode::OK,
+                            r#"{"decision":"ACK","reason_codes":["NONE"]}"#,
+                        ),
+                    }
+                }),
+            )
+            .route(
+                "/health",
+                post(|| async { (StatusCode::OK, r#"{"status":"ok"}"#) }),
+            )
+            .layer(middleware::from_fn_with_state(logger.clone(), log_exchange));
+
+        for (path, payload) in [
+            ("/decide", "ack"),
+            ("/decide", "hold"),
+            ("/decide", "ack"),
+            ("/decide", "stale"),
+            ("/health", ""),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(Request::post(path).body(Body::from(payload)).unwrap())
+                .await
+                .unwrap();
+            let _ = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        }
+        drop(router);
+        drop(logger);
+        writer.await.unwrap();
+
+        let all = stats(&db, Filters::default()).await.unwrap();
+        assert_eq!(all.total_requests, 5);
+        assert_eq!(all.decide_requests, 4);
+        assert!(all.avg_latency_ms.is_some());
+        assert!(all.p95_latency_ms.is_some());
+        assert_eq!(
+            all.status_counts.0,
+            vec![
+                StatusCount {
+                    status_code: Some(200),
+                    count: 4,
+                },
+                StatusCount {
+                    status_code: Some(409),
+                    count: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            all.route_counts.0,
+            vec![
+                RouteCount {
+                    path: "/decide".into(),
+                    count: 4,
+                },
+                RouteCount {
+                    path: "/health".into(),
+                    count: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            all.decide_outcomes.0,
+            vec![
+                OutcomeCount {
+                    outcome: "ACK".into(),
+                    count: 2,
+                },
+                OutcomeCount {
+                    outcome: "HOLD".into(),
+                    count: 1,
+                },
+                OutcomeCount {
+                    outcome: "STALE_SEQ".into(),
+                    count: 1,
+                },
+            ]
+        );
+
+        let decide_only = stats(
+            &db,
+            Filters {
+                request_type: Some(RequestType::Decide),
+                ..Filters::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(decide_only.total_requests, 4);
+        assert_eq!(decide_only.decide_requests, 4);
+
+        let other = list(
+            &db,
+            Filters {
+                request_type: Some(RequestType::Other),
+                ..Filters::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(other.entries.is_empty());
+        db.close().await;
     }
 
     #[tokio::test]
